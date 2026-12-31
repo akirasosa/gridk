@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gridk"
-version = "0.2.0.dev0"
+version = "0.2.0"
 description = "Fast exact exchange and Coulomb matrices for PySCF on CPUs"
 readme = "README.md"
 license = "MIT"
