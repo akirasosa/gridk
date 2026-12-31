@@ -29,12 +29,19 @@ A C and a C++17 compiler are needed.
 On x86-64 the AVX-512, AVX2 and portable kernels are all built, and the best one
 for the machine is chosen at run time. `gridk.isa()` tells which one is in use.
 
+On macOS, install PySCF 2.15.0 first (`pip install pyscf==2.15.0`). At the time
+of writing, 2.15.1 has no wheel for macOS.
+
 ## Options
 
 `cosx(mf, level=1, auxbasis=None, tol=1e-7)`
 
 - `level`: PySCF's SGX grid level, 0 (coarse) to 4.
 - `tol`: contributions to K below this size are skipped.
+
+`gridk.num_threads(n)` or the variable `GRIDK_NUM_THREADS` sets the number of
+threads. By default it follows PySCF. The macOS wheels of PySCF have no OpenMP;
+gridk then uses all cores.
 
 `gridk.Engine(mol, coords, weights, a, b, omega).get_k(dm)` works on any grid,
 for the operator a/r + b erf(omega r)/r.
@@ -55,6 +62,13 @@ one written for this comparison.
 Density-fitting times from 52 atoms up are extrapolated from a part of the
 calculation and assume that the integrals (17 to 252 GB) fit in memory. PySCF's
 own seminumerical K takes 13 s for the 33-atom molecule.
+
+On an Apple M1 the same K takes 9.8 s with one thread and 3.4 s with four. PySCF
+takes 36 s there with its one thread.
+
+The kernels need about two thirds of the time of the best public ones that were
+compared, those of snk_integral_codegen, with the same grid and screening. That
+code has no Boys function, so it was given the one from gridk.
 
 ## How it works
 

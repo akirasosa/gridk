@@ -20,6 +20,21 @@ _GROUP = 8    # blocks that share one list of non-negligible basis functions
 _CHUNK = 128  # blocks held in memory at once
 
 
+_threads = int(os.environ.get('GRIDK_NUM_THREADS', 0))
+
+
+def num_threads(n=None):
+    """Threads in use; pass n to change it. The default is PySCF's number, or all cores if PySCF has no OpenMP."""
+    global _threads
+    if n is not None:
+        _threads = int(n)
+    if _threads > 0:
+        return _threads
+    with lib.with_omp_threads(2):
+        openmp = lib.num_threads() == 2
+    return lib.num_threads() if openmp else os.cpu_count()
+
+
 def isa(name=None):
     """Instruction set in use. Pass 'avx512', 'avx2' or 'generic' to change it for engines built afterwards."""
     r = _so.gridk_isa(name.encode() if name else None)
@@ -98,7 +113,7 @@ class Engine:
 
     def _overlap_fit(self):
         """S_grid^-1 S, which makes the numerical overlap exact (Izsak and Neese, 2011)."""
-        n, nth = self.mol.nao, lib.num_threads()
+        n, nth = self.mol.nao, num_threads()
 
         def part(k):
             s = np.zeros((n, n))
@@ -112,7 +127,7 @@ class Engine:
 
     def get_k(self, dm):
         """K for one real symmetric density matrix."""
-        nth, nc, n = lib.num_threads(), self.c2s.shape[0], self.mol.nao
+        nth, nc, n = num_threads(), self.c2s.shape[0], self.mol.nao
         c, occ = getattr(dm, 'mo_coeff', None), getattr(dm, 'mo_occ', None)
         low_rank = c is not None and np.ndim(c) == 2 and np.count_nonzero(occ)*2 < n
         if low_rank:  # F = (X C) (C occ)^T

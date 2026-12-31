@@ -58,3 +58,19 @@ def test_low_rank_density_gives_the_same_k():
     e = Engine(mol, xyz, w, thr=0, fit_overlap=False)
     k = e.get_k(dm)
     assert abs(e.get_k(lib.tag_array(dm, mo_coeff=c, mo_occ=occ))-k).max() < 1e-12*abs(k).max()
+
+
+def test_threads_do_not_change_k():
+    before = engine._threads
+    try:
+        rng = np.random.default_rng(3)
+        mol = molecule()
+        xyz, w = rng.normal(size=(1500, 3)), rng.uniform(size=1500)
+        dm = np.eye(mol.nao)
+        k = []
+        for n in (1, 3):
+            assert engine.num_threads(n) == n
+            k.append(Engine(mol, xyz, w).get_k(dm))
+        assert abs(k[0]-k[1]).max() < 1e-12*abs(k[0]).max()
+    finally:
+        engine.num_threads(before)
