@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 from setuptools import Extension, setup
+from setuptools.command.bdist_wheel import bdist_wheel
 from setuptools.command.build_ext import build_ext
 
 ISA = {'generic': []}
@@ -33,7 +34,12 @@ class Build(build_ext):
         subprocess.check_call([cxx, '-shared', '-pthread', *objs, '-o', out])
 
 
+class Wheel(bdist_wheel):
+    def get_tag(self):  # the library is loaded with ctypes and does not depend on the Python version
+        return 'py3', 'none', super().get_tag()[2]
+
+
 sources = [f'src/{s}' for s in ('kernels.c', 'kernels_j.c', 'kernels_grad.c', 'driver.cc', 'coulomb.cc', 'gradient.cc')]
 headers = [f'src/{s}' for s in ('gridk.h', 'isa.h', 'simd.h', 'boys_tables.h', 'boys_ops.h', 'pairs.h', 'coulomb.h', 'kernels.inc', 'kernels_j.inc',
                                  'kernels_grad.inc', 'kernels_jgrad.inc')]
-setup(packages=['gridk'], ext_modules=[Extension('gridk._gridk', sources, depends=headers)], cmdclass={'build_ext': Build})
+setup(packages=['gridk'], ext_modules=[Extension('gridk._gridk', sources, depends=headers)], cmdclass={'build_ext': Build, 'bdist_wheel': Wheel})
