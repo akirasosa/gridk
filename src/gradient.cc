@@ -126,7 +126,7 @@ void gridk_weight_grad(int natm, const double *A, const double *adj, long ng, co
   }
   std::vector<std::vector<double>> acc(nthread); const long step = 512;
   parallel(nthread, int((ng + step - 1) / step), [&](int me, std::atomic<int> &next) {
-    struct Term { int i, j; double mu, s, dmu; };
+    struct Term { int i, j; double mu, lo, hi, dmu; };  // lo, hi: factors of p[i] and p[j]
     std::vector<double> o(3 * size_t(natm), 0.), r(natm), u(3 * size_t(natm)), p(natm), c(natm); std::vector<Term> term; std::vector<int> act;
     for (int b; (b = next++) < int((ng + step - 1) / step);) for (long g = b * step; g < std::min(ng, (b + 1) * step); g++) {
       const double we = w[g] * e[g]; const int own = owner[g];
@@ -143,15 +143,17 @@ void gridk_weight_grad(int natm, const double *A, const double *adj, long ng, co
       for (int a : act) for (int k = 0; k < natm; k++) {
         if (k == a || (k > a && r[k] < near + RC)) continue;  // each pair with an active atom once
         const int i = std::max(a, k), j = std::min(a, k); const double mu = (r[i] - r[j]) * inv[size_t(i) * natm + j];
-        const double q = adj[size_t(i) * natm + j], m = std::max(-1., std::min(1., mu)); double f = m + q * (1 - m * m), d = 1 - 2 * q * m;
-        for (int n = 0; n < 3; n++) { d *= 1.5 * (1 - f * f); f = (3 - f * f) * f * .5; }
-        p[i] *= .5 - .5 * f; p[j] *= .5 + .5 * f;
-        if (d != 0 && std::fabs(mu) < 1) term.push_back({i, j, mu, .5 * f, .5 * d});
+        const double q = adj[size_t(i) * natm + j], m = std::max(-1., std::min(1., mu));
+        // lo = 1 - f and hi = 1 + f are iterated in place of f, because lo is far below the rounding error of f near the ends
+        double lo = (1 - m) * (1 - q * (1 + m)), hi = (1 + m) * (1 + q * (1 - m)), d = 1 - 2 * q * m;
+        for (int n = 0; n < 3; n++) { const double a = lo, b = hi; d *= 1.5 * a * b; lo = .5 * a * a * (1 + b); hi = .5 * b * b * (1 + a); }
+        p[i] *= .5 * lo; p[j] *= .5 * hi;
+        if (lo > 0 && hi > 0 && std::fabs(mu) < 1) term.push_back({i, j, mu, .5 * lo, .5 * hi, .5 * d});
       }
       for (int a : act) sum += p[a];
       for (int i = 0; i < natm; i++) c[i] = (i == own) - p[i] / sum;
       for (const Term &t : term) {
-        const double v = we * t.dmu * (c[t.j] / std::max(.5 + t.s, 1e-300) - c[t.i] / std::max(.5 - t.s, 1e-300)), h = v * inv[size_t(t.i) * natm + t.j];
+        const double v = we * t.dmu * (c[t.j] / t.hi - c[t.i] / t.lo), h = v * inv[size_t(t.i) * natm + t.j];
         const double *q = &ds[3 * (size_t(t.i) * natm + t.j)];
         for (int k = 0; k < 3; k++) {
           const double ui = h * u[3 * t.i + k], uj = h * u[3 * t.j + k], s = v * t.mu * q[k];
