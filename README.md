@@ -34,10 +34,12 @@ of writing, 2.15.1 has no wheel for macOS.
 
 ## Options
 
-`cosx(mf, level=1, auxbasis=None, tol=1e-7)`
+`cosx(mf, level=1, auxbasis=None, tol=1e-9)`
 
 - `level`: PySCF's SGX grid level, 0 (coarse) to 4.
-- `tol`: contributions to K below this size are skipped.
+- `tol`: contributions to K below this size are skipped. Large molecules with
+  diffuse functions need the default: at 1e-7 the noise in the orbital gradient
+  can stop the SCF from converging.
 
 `gridk.num_threads(n)` or the variable `GRIDK_NUM_THREADS` sets the number of
 threads. By default it follows PySCF. The macOS wheels of PySCF have no OpenMP;
@@ -54,17 +56,21 @@ one written for this comparison.
 
 | Atoms | gridk | Density fitting (PySCF) | Density fitting (occupied orbitals) |
 |---|---|---|---|
-| 33 | 1.5 s | 2.8 s | 1.6 s |
-| 52 | 4.4 s | 29 s | 18 s |
-| 68 | 7.2 s | 71 s | 42 s |
-| 144 | 37 s | 963 s | 536 s |
+| 33 | 1.6 s | 2.8 s | 1.6 s |
+| 52 | 5.1 s | 29 s | 18 s |
+| 68 | 8.5 s | 71 s | 42 s |
+| 144 | 46 s | 963 s | 536 s |
 
 Density-fitting times from 52 atoms up are extrapolated from a part of the
 calculation and assume that the integrals (17 to 252 GB) fit in memory. PySCF's
 own seminumerical K takes 13 s for the 33-atom molecule.
 
-On an Apple M1 the same K takes 9.8 s with one thread and 3.4 s with four. PySCF
-takes 36 s there with its one thread.
+On an Apple M1 the K of the 33-atom molecule takes 9.8 s with one thread and
+2.9 s with all eight cores (measured with `tol=1e-7`). PySCF takes 36 s there
+with its one thread.
+
+In a whole B3LYP calculation with 144 atoms, one Fock build spends about 46 s in
+K and 133 s in PySCF's J.
 
 The kernels need about two thirds of the time of the best public ones that were
 compared, those of snk_integral_codegen, with the same grid and screening. That

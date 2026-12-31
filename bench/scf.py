@@ -1,4 +1,4 @@
-"""Time a whole SCF: scf.py molecule.json functional gridk|pyscf|df level [xc_grid_level]"""
+"""Time a whole SCF: scf.py molecule.json functional gridk|pyscf|df level [xc_grid_level [chkfile]]"""
 import sys
 import time
 
@@ -36,6 +36,10 @@ if how != 'df':
     type(mf.with_df).get_jk = timed
 start = time.perf_counter()
 mf.callback = lambda e: print(e['cycle'], '%.8f %.1e %.0fs' % (e['e_tot'], e['norm_gorb'], time.perf_counter()-start), flush=True)
-mf.kernel()
+dm = None
+if len(sys.argv) > 6:  # restart from a checkpoint file
+    mf.chkfile = sys.argv[6]
+    dm = mf.init_guess_by_chkfile(sys.argv[6])
+mf.kernel(dm)
 print(path.split('/')[-1], how, xc, 'atoms', mol.natm, 'nao', mol.nao, 'threads', lib.num_threads(), 'converged', mf.converged,
       'E %.8f' % mf.e_tot, 'total %.1f' % (time.perf_counter()-start), 'J %.1f K %.1f' % (spent['j'], spent['k']), flush=True)

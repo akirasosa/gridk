@@ -83,7 +83,7 @@ def _blocks(xyz):
 class Engine:
     """Exchange matrices for one molecule, grid and operator a/r + b erf(omega r)/r."""
 
-    def __init__(self, mol, coords, weights, a=1., b=0., omega=0., thr=1e-7, fit_overlap=True, proj=None):
+    def __init__(self, mol, coords, weights, a=1., b=0., omega=0., thr=1e-9, fit_overlap=True, proj=None):
         if mol.nbas and max(mol.bas_angular(i) for i in range(mol.nbas)) > LMAX:
             raise NotImplementedError(f'angular momentum above {LMAX}')
         if b and omega <= 0:

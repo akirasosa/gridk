@@ -16,7 +16,7 @@ class GridK(sgx.SGX):
 
     def __init__(self, mol, auxbasis=None):
         super().__init__(mol, auxbasis)
-        self.tol = 1e-7        # largest contribution to K that may be dropped, per shell pair and block
+        self.tol = 1e-9        # largest contribution to K that may be dropped, per shell pair and block
         self._engines, self._mix = {}, None
 
     def build(self, level=None):
@@ -91,7 +91,7 @@ class _GridKKS:
             return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
 
 
-def cosx(mf, level=1, auxbasis=None, tol=1e-7):
+def cosx(mf, level=1, auxbasis=None, tol=1e-9):
     """Return a copy of mf that builds K with gridk and J with density fitting.
 
     level: PySCF's SGX grid level, 0 to 4.
