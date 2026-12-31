@@ -40,3 +40,21 @@ def test_exact_exchange_and_reset():
     assert abs(mf.e_tot-exact.e_tot) < 1e-4
     moved = mol.set_geom_(mol.atom_coords()+np.random.default_rng(0).normal(size=(6, 3))*.02, unit='B', inplace=False)
     assert abs(mf.reset(moved).kernel()-cosx(moved.HF()).kernel()) < 1e-7
+
+
+def test_response_densities_use_the_same_coulomb_matrix():
+    mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
+    dm = np.random.default_rng(1).normal(size=(2, mol.nao, mol.nao))
+    a, b = pyscf_sgx(mol.HF(), 0), cosx(mol.HF(), level=0)
+    a.build(), b.build()
+    b.with_df._symm_ovlp_fit = a.with_df._symm_ovlp_fit = False
+    for hermi in (0, 1):
+        d = dm+dm.transpose(0, 2, 1) if hermi else dm
+        (ja, ka), (jb, kb) = (m.get_jk(mol, d, hermi=hermi) for m in (a, b))
+        assert abs(ja-jb).max() < 1e-8
+        assert abs(ka-kb).max() < 1e-6
+
+
+def test_cartesian_basis():
+    mol = gto.M(atom=XYZ, basis='def2-svp', cart=True, verbose=0)
+    assert abs(cosx(mol.HF(), level=0).kernel()-pyscf_sgx(mol.HF(), 0).kernel()) < 2e-7

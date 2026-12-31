@@ -6,3 +6,8 @@ typedef struct{double P[3],PA[3],h,p,pref,plr,th2;}prim;
 typedef void(*kfun)(const double*R,int K,const prim*,const double*AB,const double*Fa,const double*Fb,double*Ga,double*Gb);
 /* index: [la(la+1)/2+lb][single primitive pair][same centre] */
 typedef const kfun(*ktab)[2][2];
+
+/* Coulomb kernels, see tools/gen_j.py. Q: [4][ld] centres and exponents, n of them padded to a multiple of 8. */
+#define LAUX 5
+typedef void(*jfun)(int n,double p,const double*P,const double*Q,int ld,const double*in,double*out);
+typedef jfun jtab[2][2*LMAX+1][LAUX+1]; /* [0 density, 1 potential][bra degree][auxiliary degree] */

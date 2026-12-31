@@ -5,9 +5,9 @@
 #include <cstring>
 #include <thread>
 #include <vector>
+#include "isa.h"
 extern "C" {
-#include "gridk.h"
-#define DECL(isa) extern const ktab gridk_table_##isa[3];
+#define DECL(isa) extern const ktab gridk_table_##isa[3]; extern const jtab *const gridk_jtable_##isa;
 #ifdef HAVE_avx512
 DECL(avx512)
 #endif
@@ -18,7 +18,6 @@ DECL(generic)
 }
 namespace {
 int ncart(int l) { return (l + 1) * (l + 2) / 2; }
-struct Isa { const char *name; const ktab *table; };
 std::vector<Isa> isas() {
   std::vector<Isa> v;
 #if defined(__x86_64__)
@@ -26,17 +25,20 @@ std::vector<Isa> isas() {
 #ifdef HAVE_avx512
   if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl") &&
       __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512cd"))
-    v.push_back({"avx512", gridk_table_avx512});
+    v.push_back({"avx512", gridk_table_avx512, gridk_jtable_avx512});
 #endif
 #ifdef HAVE_avx2
   if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2"))
-    v.push_back({"avx2", gridk_table_avx2});
+    v.push_back({"avx2", gridk_table_avx2, gridk_jtable_avx2});
 #endif
 #endif
-  v.push_back({"generic", gridk_table_generic});
+  v.push_back({"generic", gridk_table_generic, gridk_jtable_generic});
   return v;
 }
 std::atomic<int> isa_index{0};
+}  // namespace
+Isa current_isa() { return isas()[isa_index]; }
+namespace {
 
 struct Pair {
   int la, lb, oa, ob, K, off;  // la >= lb; oa, ob: Cartesian offsets
@@ -65,7 +67,7 @@ void *gridk_pairs(int nsh, const int *l, const int *loc, const int *ptr, const d
                   const double *xyz, double a, double b, double omega, double cutoff) {
   auto *S = new Pairs;
   S->op = b == 0 ? 0 : a == 0 ? 1 : 2; S->omega = omega; S->sr = b != 0 && a == -b;
-  const auto &tab = isas()[isa_index].table[S->op];
+  const auto &tab = current_isa().table[S->op];
   for (int i = 0; i < nsh; i++) for (int j = 0; j <= i; j++) {
     const int s = l[i] >= l[j] ? i : j, t = s == i ? j : i;
     const double *A = xyz + 3 * s, *B = xyz + 3 * t;

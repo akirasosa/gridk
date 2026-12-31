@@ -1,6 +1,6 @@
 # gridk
 
-Fast exact exchange for PySCF on CPUs.
+Fast Coulomb and exact-exchange matrices for PySCF on CPUs.
 
 gridk computes the exchange matrix K of hybrid density functionals by the
 seminumerical method (also known as COSX, sn-LinK or SNK): one index pair is
@@ -18,7 +18,8 @@ mf.kernel()
 ```
 
 `cosx` accepts restricted and unrestricted Hartree-Fock and Kohn-Sham objects.
-The Coulomb matrix still comes from PySCF (integral-direct density fitting).
+The Coulomb matrix J uses density fitting. Its three-centre integrals are
+recomputed on the fly, so nothing large is stored.
 
 ## Install
 
@@ -69,10 +70,20 @@ On an Apple M1 the K of the 33-atom molecule takes 9.8 s with one thread and
 2.9 s with all eight cores (measured with `tol=1e-7`). PySCF takes 36 s there
 with its one thread.
 
-In a whole B3LYP calculation with 144 atoms, one Fock build spends about 46 s in
-K and 133 s in PySCF's J.
+J by density fitting, same machine, basis and fitting functions:
 
-The kernels need about two thirds of the time of the best public ones that were
+| Atoms | gridk | PySCF |
+|---|---|---|
+| 20 | 0.2 s | 1.2 s |
+| 33 | 0.4 s | 3.4 s |
+| 68 | 2.1 s | 22 s |
+| 144 | 10 s | 133 s |
+
+A whole B3LYP calculation with 68 atoms takes 6 minutes. With 144 atoms, one
+iteration takes about 51 s for K, 10 s for J and 100 s for the rest, mostly the
+exchange-correlation potential, which PySCF computes.
+
+The kernels for K need about two thirds of the time of the best public ones that were
 compared, those of snk_integral_codegen, with the same grid and screening. That
 code has no Boys function, so it was given the one from gridk.
 
@@ -87,13 +98,17 @@ code has no Boys function, so it was given the one from gridk.
   to about 12% in time; most of the gain comes from the points above and below.
 - With AVX-512, the tables for the Boys function and the exponential stay in
   registers.
+- For J, the density of each primitive pair is first written in Hermite
+  Gaussians (a "J engine"). A fitting function is a pure derivative of a
+  Gaussian, so one short recurrence gives all the integrals that are needed.
 - A range-separated functional needs one pass over the grid, not two.
 
 ## Limits
 
 - Real, symmetric density matrices. Others, such as those of TDDFT, fall back
   to PySCF.
-- Angular momentum up to g.
+- Angular momentum up to g in the orbital basis and h in the fitting basis.
+- With Cartesian d and f functions, J falls back to PySCF.
 - For small molecules (up to about 20 atoms with def2-TZVPD), density fitting
   is faster if it fits in memory.
 - Analytic gradients use PySCF's code.
@@ -110,6 +125,7 @@ the generated C statements in rational arithmetic against a textbook recurrence.
 
 ## References
 
+- L. E. McMurchie, E. R. Davidson, J. Comput. Phys. 26, 218 (1978): Hermite Gaussians.
 - F. Neese et al., Chem. Phys. 356, 98 (2009): COSX.
 - H. Laqua, T. H. Thompson, J. Kussmann, C. Ochsenfeld, J. Chem. Theory Comput. 16, 1456 (2020): sn-LinK.
 - R. Izsák, F. Neese, J. Chem. Phys. 135, 144105 (2011): overlap fitting.

@@ -21,10 +21,12 @@ class Build(build_ext):
         cc, cxx = os.environ.get('CC', 'cc'), os.environ.get('CXX', 'c++')
         opt, jobs, objs = ['-O3', '-fPIC', '-Isrc', '-c'], [], []
         for isa, flags in ISA.items():
-            objs.append(os.path.join(self.build_temp, isa+'.o'))
-            jobs.append([cc, *opt, '-ffast-math', *flags, f'-DISA={isa}', 'src/kernels.c', '-o', objs[-1]])
-        objs.append(os.path.join(self.build_temp, 'driver.o'))
-        jobs.append([cxx, *opt, '-std=c++17', *(f'-DHAVE_{i}' for i in ISA), 'src/driver.cc', '-o', objs[-1]])
+            for src in ('kernels', 'kernels_j'):
+                objs.append(os.path.join(self.build_temp, f'{src}_{isa}.o'))
+                jobs.append([cc, *opt, '-ffast-math', *flags, f'-DISA={isa}', f'src/{src}.c', '-o', objs[-1]])
+        for src in ('driver', 'coulomb'):
+            objs.append(os.path.join(self.build_temp, src+'.o'))
+            jobs.append([cxx, *opt, '-std=c++17', *(f'-DHAVE_{i}' for i in ISA), f'src/{src}.cc', '-o', objs[-1]])
         procs = [subprocess.Popen(j) for j in jobs]
         if any([p.wait() for p in procs]):
             raise RuntimeError('compilation failed')
@@ -34,4 +36,4 @@ class Build(build_ext):
 setup(name='gridk', version='0.1.0.dev0', packages=['gridk'], python_requires='>=3.9',
       description='Fast seminumerical exchange for PySCF on CPUs',
       install_requires=['numpy', 'scipy', 'pyscf>=2.10', 'threadpoolctl'],
-      ext_modules=[Extension('gridk._gridk', ['src/kernels.c', 'src/driver.cc'])], cmdclass={'build_ext': Build})
+      ext_modules=[Extension('gridk._gridk', ['src/kernels.c', 'src/kernels_j.c', 'src/driver.cc', 'src/coulomb.cc'])], cmdclass={'build_ext': Build})

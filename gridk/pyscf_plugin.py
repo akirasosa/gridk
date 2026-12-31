@@ -1,30 +1,32 @@
-"""Use gridk for the exchange matrices of a PySCF SCF object."""
+"""Use gridk for the Coulomb and exchange matrices of a PySCF SCF object."""
 from contextlib import contextmanager
 
 import numpy as np
 from pyscf import lib, scf
+from pyscf.df.addons import make_auxmol
 from pyscf.lib import logger
 from pyscf.sgx import sgx
 
+from .coulomb import LAUX, Coulomb
 from .engine import Engine
 
 
 class GridK(sgx.SGX):
-    """PySCF's SGX object with K from gridk. J is integral-direct density fitting, as in PySCF."""
+    """PySCF's SGX object with J and K from gridk. J is integral-direct density fitting, as in PySCF."""
 
     _keys = {'tol'}
 
     def __init__(self, mol, auxbasis=None):
         super().__init__(mol, auxbasis)
         self.tol = 1e-9        # largest contribution to K that may be dropped, per shell pair and block
-        self._engines, self._mix = {}, None
+        self._engines, self._mix, self._coulomb = {}, None, None
 
     def build(self, level=None):
-        self._engines = {}
+        self._engines, self._coulomb = {}, None
         return super().build(level)
 
     def reset(self, mol=None):
-        self._engines = {}
+        self._engines, self._coulomb = {}, None
         return super().reset(mol)
 
     @contextmanager
@@ -37,6 +39,15 @@ class GridK(sgx.SGX):
             yield
         finally:
             self._mix = None
+
+    def _can_fit(self):
+        """Set up the Coulomb part; False if the fitting basis is not supported."""
+        if self._coulomb is None:
+            aux = self.auxmol = make_auxmol(self.mol, self.auxbasis)
+            if aux.cart or max(aux.bas_angular(i) for i in range(aux.nbas)) > LAUX:
+                return False
+            self._coulomb = Coulomb(self.mol, aux)
+        return True
 
     def _engine(self, omega):
         if self._mix and omega == 0:
@@ -58,10 +69,17 @@ class GridK(sgx.SGX):
     def get_jk(self, dm, hermi=1, vhfopt=None, with_j=True, with_k=True, direct_scf_tol=1e-13, omega=None):
         if with_k and (hermi != 1 or np.iscomplexobj(dm)):  # response densities
             with lib.temporary_env(self, _mix=None):
-                return super().get_jk(dm, hermi, vhfopt, with_j, with_k, direct_scf_tol, omega)
+                vk = super().get_jk(dm, hermi, vhfopt, False, True, direct_scf_tol, omega)[1]
+            return (self.get_jk(dm, hermi, vhfopt, True, False, direct_scf_tol, omega)[0] if with_j else None), vk
         vj = vk = None
         if with_j:
-            vj = super().get_jk(dm, hermi, vhfopt, True, False, direct_scf_tol, omega)[0]
+            t0 = logger.process_clock(), logger.perf_counter()
+            if (self.mol.omega if omega is None else omega) or hermi == 2 or np.iscomplexobj(dm) or not self._can_fit():
+                vj = super().get_jk(dm, hermi, vhfopt, True, False, direct_scf_tol, omega)[0]
+            else:
+                d = np.asarray(dm)
+                vj = np.array([self._coulomb.get_j(x) for x in d.reshape(-1, *d.shape[-2:])]).reshape(d.shape)
+            logger.timer(self, 'gridk J', *t0)
         if with_k:
             t0 = logger.process_clock(), logger.perf_counter()
             w = self.mol.omega if omega is None else omega
@@ -92,7 +110,7 @@ class _GridKKS:
 
 
 def cosx(mf, level=1, auxbasis=None, tol=1e-9):
-    """Return a copy of mf that builds K with gridk and J with density fitting.
+    """Return a copy of mf that builds J (by density fitting) and K (on a grid) with gridk.
 
     level: PySCF's SGX grid level, 0 to 4.
     """

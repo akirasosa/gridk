@@ -35,7 +35,7 @@ INL vd boystop(vd t,const int L,vd*e){
  const __mmask8 far=_mm512_cmp_pd_mask(t,SET1(36.),_CMP_GE_OQ);
  if(L)*e=_mm512_maskz_mov_pd(~far,expm(t));
  if(far){const vd ti=SET1(.5)/t;vd as=_mm512_sqrt_pd(SET1(1.57079632679489661923)*ti);
-  #pragma GCC unroll 10
+  #pragma GCC unroll 14
   for(int m=0;m<L;m++)as=as*(SET1(2.*m+1)*ti);
   f=_mm512_mask_mov_pd(f,far,as);}
  return f;}
@@ -81,13 +81,23 @@ INL vd boystop(vd t,const int L,vd*e){
  if(any){const vd ti=.5/t;vd as=1.57079632679489661923*ti;
   #pragma GCC unroll 4
   for(int i=0;i<VL;i++)as[i]=sqrt(as[i]);
-  #pragma GCC unroll 10
+  #pragma GCC unroll 14
   for(int m=0;m<L;m++)as=as*((2.*m+1)*ti);
   f=(vd)(((vi)f&~far)|((vi)as&far));}
  return f;}
 #endif
+INL double HSUM(vd v){double s=0,x[VL];ST(x,v);for(int i=0;i<VL;i++)s+=x[i];return s;}
+INL vd VSQRT(vd v){
+#ifdef __AVX512F__
+ return _mm512_sqrt_pd(v);
+#else
+ #pragma GCC unroll 4
+ for(int i=0;i<VL;i++)v[i]=sqrt(v[i]);
+ return v;
+#endif
+}
 /* B[m] = pr F_m(t), m = 0..L, by downward recurrence */
 INL void boys(const int L,vd t,vd pr,vd*B){
  vd e=ZERO,f=boystop(t,L,&e);const vd t2=t+t;B[L]=f*pr;
- #pragma GCC unroll 10
+ #pragma GCC unroll 14
  for(int m=L-1;m>=0;m--){f=(t2*f+e)*SET1(1./(2*m+1));B[m]=f*pr;}}
