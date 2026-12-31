@@ -10,13 +10,18 @@ import ctypes as ct
 import glob
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import scipy.linalg
 from pyscf import lib
 from threadpoolctl import threadpool_limits
 
-_so = ct.CDLL(glob.glob(os.path.join(os.path.dirname(__file__), '_gridk*.so'))[0])
+_found = glob.glob(os.path.join(os.path.dirname(__file__), '_gridk*.so'))
+if not _found:
+    raise ImportError('the compiled part of gridk is missing: run "pip install ." in the source folder, '
+                      'and start Python outside of it')
+_so = ct.CDLL(_found[0])
 _p, _i, _d = ct.c_void_p, ct.c_int, ct.c_double
 _so.gridk_isa.restype, _so.gridk_isa.argtypes = ct.c_char_p, [ct.c_char_p]
 _so.gridk_pairs.restype, _so.gridk_pairs.argtypes = _p, [_i] + [_p]*6 + [_d]*4
@@ -37,9 +42,21 @@ def num_threads(n=None):
         _threads = int(n)
     if _threads > 0:
         return _threads
+    return lib.num_threads() if _pyscf_has_openmp() else os.cpu_count()
+
+
+def _pyscf_has_openmp():
     with lib.with_omp_threads(2):
-        openmp = lib.num_threads() == 2
-    return lib.num_threads() if openmp else os.cpu_count()
+        return lib.num_threads() == 2
+
+
+@contextmanager
+def _workers(n):
+    """n Python threads, in each of which PySCF and BLAS use one thread."""
+    # OpenMP keeps its number of threads per calling thread, so every worker has to set it
+    serial = dict(initializer=lib.num_threads, initargs=(1,)) if _pyscf_has_openmp() else {}
+    with threadpool_limits(1, 'blas'), ThreadPoolExecutor(n, **serial) as pool:
+        yield pool
 
 
 def isa(name=None):
@@ -108,6 +125,9 @@ class Engine:
             self.R[i, :, :k], self.R[i, :, k:], self.w[i, :k] = coords[ix].T, coords[ix[:1]].T, weights[ix]
         self.proj = self._overlap_fit() if fit_overlap and proj is None else proj
 
+    def __reduce__(self):  # a copy would free the same C++ object twice
+        raise TypeError(f'{type(self).__name__} cannot be copied or pickled')
+
     def __del__(self):
         if getattr(self, '_h', None):
             _so.gridk_free(self._h)
@@ -129,7 +149,7 @@ class Engine:
                 x, w, ix = self._ao(b, min(b+_GROUP, self.nblk))
                 s[np.ix_(ix, ix)] += x.T @ (x*w[:, None])
             return s
-        with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(nth) as ex:
+        with _workers(nth) as ex:
             s = sum(ex.map(part, range(nth)))
         p = scipy.linalg.solve(s, self.mol.intor_symmetric('int1e_ovlp'), assume_a='sym')
         return (p+np.eye(n))*.5
@@ -151,7 +171,7 @@ class Engine:
         acc = [np.zeros((n, nc)) for _ in range(nth)]
         self.npair, m = 0, min(_CHUNK, self.nblk)
         buf_f, buf_g, buf_w = np.empty((m, nc, BLK)), np.empty((m, nc, BLK)), np.empty(m)
-        with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(nth) as ex:
+        with _workers(nth) as ex:
             for b0 in range(0, self.nblk, _CHUNK):
                 b1 = min(b0+_CHUNK, self.nblk)
                 F, G, wmax = buf_f[:b1-b0], buf_g[:b1-b0], buf_w[:b1-b0]

@@ -3,9 +3,11 @@ from contextlib import contextmanager
 
 import numpy as np
 from pyscf import lib, scf
+from pyscf.scf import dhf, ghf
 from pyscf.df.addons import make_auxmol
 from pyscf.lib import logger
 from pyscf.sgx import sgx
+from pyscf.soscf.newton_ah import _CIAH_SOSCF
 
 from .coulomb import LAUX, Coulomb
 from .engine import Engine
@@ -108,10 +110,22 @@ class GridK(sgx.SGX):
         return vj, vk
 
 
-class _GridKKS:
-    """Range-separated functionals: one pass for the short- and long-range exchange."""
-
+class _GridKSCF:
     __name_mixin__ = 'GridK'
+
+    def nuc_grad_method(self):
+        g = super().nuc_grad_method()
+        g._pyscf_class = type(g)
+        return lib.set_class(g, (_GridKGradients, type(g)))
+
+    Gradients = nuc_grad_method
+
+    def newton(self):
+        raise NotImplementedError('second-order SCF with gridk')
+
+
+class _GridKKS(_GridKSCF):
+    """Range-separated functionals: one pass for the short- and long-range exchange."""
 
     def get_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
         omega, long, short = self._numint.rsh_and_hybrid_coeff(self.xc, spin=self.mol.spin)
@@ -121,6 +135,17 @@ class _GridKKS:
             return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
 
 
+class _GridKGradients:
+    """PySCF's gradients. J and K derivatives are the only part that belongs to the integral code."""
+
+    _keys = {'_pyscf_class'}
+
+    def get_jk(self, *args, **kwargs):
+        # PySCF's get_jk looks up its parent from the class of the object, which never ends for a subclass
+        # such as the scanner that geometry optimisers use. Give it an object of its own class.
+        return lib.view(self, self._pyscf_class).get_jk(*args, **kwargs)
+
+
 def cosx(mf, level=1, auxbasis=None, tol=1e-9):
     """Return a copy of mf that builds J (by density fitting) and K (on a grid) with gridk.
 
@@ -128,6 +153,8 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9):
     """
     if not isinstance(mf, scf.hf.SCF):
         raise TypeError('an SCF object is needed')
+    if isinstance(mf, (ghf.GHF, dhf.DHF, _CIAH_SOSCF)):
+        raise NotImplementedError('gridk supports restricted and unrestricted SCF without newton()')
     mf = sgx.sgx_fit(mf, auxbasis=auxbasis, pjs=True)
     old = mf.with_df
     df = GridK(old.mol, old._auxbasis)
@@ -137,6 +164,7 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9):
     mf.with_df = df
     # Full builds: with increments, the dropped terms of successive steps add up and slow convergence.
     mf.rebuild_nsteps = 1
-    if isinstance(mf, scf.hf.KohnShamDFT):
-        mf = lib.set_class(mf, (_GridKKS, mf.__class__))
-    return mf
+    if isinstance(mf, _GridKSCF):
+        return mf
+    mixin = _GridKKS if isinstance(mf, scf.hf.KohnShamDFT) else _GridKSCF
+    return lib.set_class(mf, (mixin, mf.__class__))

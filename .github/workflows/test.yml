@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, python: '3.10', pyscf: 'pyscf==2.15.0'}
+          - {os: ubuntu-22.04, python: '3.10', pyscf: 'pyscf==2.15.0'}
           - {os: ubuntu-latest, python: '3.13', pyscf: pyscf}
           - {os: macos-latest, python: '3.13', pyscf: 'pyscf==2.15.0'}
     runs-on: ${{ matrix.os }}

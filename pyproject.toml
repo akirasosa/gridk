@@ -11,7 +11,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Akira Sosa" }]
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "threadpoolctl", "pyscf>=2.15"]
+dependencies = ["numpy", "scipy", "threadpoolctl", "pyscf>=2.15,<2.16"]
 classifiers = [
     "Programming Language :: C",
     "Programming Language :: C++",

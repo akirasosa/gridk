@@ -43,12 +43,13 @@ def test_gradient():
         return mf
     g = energy(mol).nuc_grad_method()
     g.grid_response = True
+    scan = g.as_scanner()  # what geometry optimisers use
     e = []
     for step in (1e-3, -1e-3):
         x = mol.atom_coords()
         x[1, 0] += step
         e.append(energy(mol.set_geom_(x, unit='B', inplace=False)).e_tot)
-    assert abs(g.kernel()[1, 0]-(e[0]-e[1])/2e-3) < 1e-6
+    assert abs(scan(mol)[1][1, 0]-(e[0]-e[1])/2e-3) < 1e-6
 
 
 def test_exact_exchange_and_reset():
