@@ -13,12 +13,14 @@ A whole ωB97X/def2-TZVPD energy on 4 cores of a server CPU:
 
 | Molecule | Atoms | Basis functions | Time with gridk |
 |---|---|---|---|
-| Ibuprofen | 33 | 723 | 83 s |
+| Ibuprofen | 33 | 723 | 1.5 min |
 | Imatinib | 68 | 1651 | 8.5 min |
 | Rapamycin | 144 | 3155 | 59 min |
 
-For ibuprofen, PySCF alone takes 146 s with density fitting and 649 s with its
-own seminumerical exchange. An Apple M1 laptop with gridk takes 100 s.
+For ibuprofen, PySCF alone takes 2.5 minutes with density fitting and 11 minutes
+with its own seminumerical exchange. An Apple M1 laptop with gridk takes 1.7
+minutes. These runs use a coarser functional grid and a looser convergence limit
+than PySCF's defaults, see [Speed](#speed).
 
 ## Use
 
@@ -97,18 +99,20 @@ integrals for the same density.
 Measured with PySCF 2.15.1 on 4 cores of a 2.1 GHz Xeon with AVX-512. One build
 of J and one of K at grid level 0, def2-TZVPD:
 
-| Molecule | Atoms | K | J | J with PySCF |
+| Molecule | Atoms | K | J | J with PySCF (density fitting, not stored) |
 |---|---|---|---|---|
-| Ibuprofen | 33 | 1.5 s | 0.3 s | 3.8 s |
+| Ibuprofen | 33 | 1.6 s | 0.3 s | 3.3 s |
 | Erlotinib | 52 | 5.1 s | 0.9 s | |
-| Imatinib | 68 | 8.3 s | 1.5 s | 22 s |
+| Imatinib | 68 | 8.3 s | 1.5 s | 24 s |
 | Rapamycin | 144 | 46 s | 8.5 s | 133 s |
 
 Level 1, the default, takes 1.7 to 1.9 times as long for K. PySCF's own
-seminumerical K takes 18 s for ibuprofen at level 0 and 29 s at level 1.
+seminumerical K takes 13 s for ibuprofen at level 0 and 26 s at level 1. Times
+vary by about 10% between runs.
 
 The rest of an iteration is mostly the exchange-correlation potential, which
-PySCF computes. For rapamycin it takes about as long as J and K together.
+PySCF computes. In the rapamycin run above, all of it together takes about as
+long as J and K.
 
 To repeat the measurements after installing gridk, run from the source folder:
 
