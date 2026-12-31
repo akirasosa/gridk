@@ -48,6 +48,11 @@ INL vd boystop(vd t,const int L,vd*e){
 #endif
 typedef double vd __attribute__((vector_size(VL*8)));
 typedef long long vi __attribute__((vector_size(VL*8)));
+#ifdef __clang__
+#define SHUF __builtin_shufflevector
+#else /* GCC has __builtin_shufflevector only from version 12 */
+#define SHUF(a,b,...) __builtin_shuffle(a,b,(vi){__VA_ARGS__})
+#endif
 typedef double vu __attribute__((vector_size(VL*8),aligned(8),may_alias));
 INL vd SET1(double x){return x-(vd){0};}
 INL vd LD(const double*p){return *(const vu*)p;}
@@ -62,12 +67,12 @@ INL vd boystop(vd t,const int L,vd*e){
 #if VL==4
  #pragma GCC unroll 2
  for(int h=0;h<2;h++){const vd a=LD(r[0]+4*h),b=LD(r[1]+4*h),p=LD(r[2]+4*h),q=LD(r[3]+4*h);
-  const vd s0=__builtin_shufflevector(a,b,0,4,2,6),s1=__builtin_shufflevector(a,b,1,5,3,7),s2=__builtin_shufflevector(p,q,0,4,2,6),s3=__builtin_shufflevector(p,q,1,5,3,7);
-  c[4*h]=__builtin_shufflevector(s0,s2,0,1,4,5);c[4*h+1]=__builtin_shufflevector(s1,s3,0,1,4,5);
-  c[4*h+2]=__builtin_shufflevector(s0,s2,2,3,6,7);c[4*h+3]=__builtin_shufflevector(s1,s3,2,3,6,7);}
+  const vd s0=SHUF(a,b,0,4,2,6),s1=SHUF(a,b,1,5,3,7),s2=SHUF(p,q,0,4,2,6),s3=SHUF(p,q,1,5,3,7);
+  c[4*h]=SHUF(s0,s2,0,1,4,5);c[4*h+1]=SHUF(s1,s3,0,1,4,5);
+  c[4*h+2]=SHUF(s0,s2,2,3,6,7);c[4*h+3]=SHUF(s1,s3,2,3,6,7);}
 #else
  #pragma GCC unroll 4
- for(int h=0;h<4;h++){const vd a=LD(r[0]+2*h),b=LD(r[1]+2*h);c[2*h]=__builtin_shufflevector(a,b,0,2);c[2*h+1]=__builtin_shufflevector(a,b,1,3);}
+ for(int h=0;h<4;h++){const vd a=LD(r[0]+2*h),b=LD(r[1]+2*h);c[2*h]=SHUF(a,b,0,2);c[2*h+1]=SHUF(a,b,1,3);}
 #endif
  vd f=c[7];
  #pragma GCC unroll 8

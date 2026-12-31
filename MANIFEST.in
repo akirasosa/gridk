@@ -1,0 +1,5 @@
+graft src
+graft tools
+graft tests
+graft bench
+global-exclude *.py[co] *.so

@@ -1,15 +1,28 @@
-"""Seminumerical exchange K_mn = sum_g w_g X_m(g) sum_l A_nl(g) F_l(g), F = X D."""
+"""Seminumerical exchange.
+
+F = X P D,  G_n(g) = sum_l A_nl(g) F_l(g),  K = sym(P^T X^T w G)
+
+X holds the basis functions on the grid and A the analytic potential integrals. The overlap fit P
+corrects for the finite grid. It acts on both sides, so K is the derivative of the exchange energy
+sum_g w F^T A F with respect to D, which exact analytic forces need.
+"""
 import ctypes as ct
 import glob
 import os
+import warnings
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import scipy.linalg
 from pyscf import lib
 from threadpoolctl import threadpool_limits
 
-_so = ct.CDLL(glob.glob(os.path.join(os.path.dirname(__file__), '_gridk*.so'))[0])
+_found = glob.glob(os.path.join(os.path.dirname(__file__), '_gridk*.so'))
+if not _found:
+    raise ImportError('the compiled part of gridk is missing: run "pip install ." in the source folder, '
+                      'and start Python outside of it')
+_so = ct.CDLL(_found[0])
 _p, _i, _d = ct.c_void_p, ct.c_int, ct.c_double
 _so.gridk_isa.restype, _so.gridk_isa.argtypes = ct.c_char_p, [ct.c_char_p]
 _so.gridk_pairs.restype, _so.gridk_pairs.argtypes = _p, [_i] + [_p]*6 + [_d]*4
@@ -30,9 +43,23 @@ def num_threads(n=None):
         _threads = int(n)
     if _threads > 0:
         return _threads
-    with lib.with_omp_threads(2):
-        openmp = lib.num_threads() == 2
-    return lib.num_threads() if openmp else os.cpu_count()
+    return lib.num_threads() if _pyscf_has_openmp() else os.cpu_count()
+
+
+def _pyscf_has_openmp():
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')  # PySCF warns when it has none
+        with lib.with_omp_threads(2):
+            return lib.num_threads() == 2
+
+
+@contextmanager
+def _workers(n):
+    """n Python threads, in each of which PySCF and BLAS use one thread."""
+    # OpenMP keeps its number of threads per calling thread, so every worker has to set it
+    serial = dict(initializer=lib.num_threads, initargs=(1,)) if _pyscf_has_openmp() else {}
+    with threadpool_limits(1, 'blas'), ThreadPoolExecutor(n, **serial) as pool:
+        yield pool
 
 
 def isa(name=None):
@@ -101,6 +128,9 @@ class Engine:
             self.R[i, :, :k], self.R[i, :, k:], self.w[i, :k] = coords[ix].T, coords[ix[:1]].T, weights[ix]
         self.proj = self._overlap_fit() if fit_overlap and proj is None else proj
 
+    def __reduce__(self):  # a copy would free the same C++ object twice
+        raise TypeError(f'{type(self).__name__} cannot be copied or pickled')
+
     def __del__(self):
         if getattr(self, '_h', None):
             _so.gridk_free(self._h)
@@ -112,7 +142,8 @@ class Engine:
         return np.ascontiguousarray(x[:, ix]), w, ix
 
     def _overlap_fit(self):
-        """S_grid^-1 S, which makes the numerical overlap exact (Izsak and Neese, 2011)."""
+        """P = (1 + S_grid^-1 S)/2. Used on both sides, it equals the overlap fit of Izsak and
+        Neese (2011) to first order."""
         n, nth = self.mol.nao, num_threads()
 
         def part(k):
@@ -121,9 +152,10 @@ class Engine:
                 x, w, ix = self._ao(b, min(b+_GROUP, self.nblk))
                 s[np.ix_(ix, ix)] += x.T @ (x*w[:, None])
             return s
-        with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(nth) as ex:
+        with _workers(nth) as ex:
             s = sum(ex.map(part, range(nth)))
-        return scipy.linalg.solve(s, self.mol.intor_symmetric('int1e_ovlp'), assume_a='sym')
+        p = scipy.linalg.solve(s, self.mol.intor_symmetric('int1e_ovlp'), assume_a='sym')
+        return (p+np.eye(n))*.5
 
     def get_k(self, dm):
         """K for one real symmetric density matrix."""
@@ -142,7 +174,7 @@ class Engine:
         acc = [np.zeros((n, nc)) for _ in range(nth)]
         self.npair, m = 0, min(_CHUNK, self.nblk)
         buf_f, buf_g, buf_w = np.empty((m, nc, BLK)), np.empty((m, nc, BLK)), np.empty(m)
-        with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(nth) as ex:
+        with _workers(nth) as ex:
             for b0 in range(0, self.nblk, _CHUNK):
                 b1 = min(b0+_CHUNK, self.nblk)
                 F, G, wmax = buf_f[:b1-b0], buf_g[:b1-b0], buf_w[:b1-b0]
@@ -168,4 +200,6 @@ class Engine:
                         acc[k][ix] += wx @ G[b-b0:e-b0].transpose(0, 2, 1).reshape(-1, nc)
                 list(ex.map(after, range(nth)))
         k = lib.dot(sum(acc), np.ascontiguousarray(self.c2s))
+        if self.proj is not None:
+            k = lib.dot(np.ascontiguousarray(self.proj.T), k)
         return (k+k.T)*.5

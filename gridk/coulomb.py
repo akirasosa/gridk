@@ -33,6 +33,9 @@ class Coulomb:
         except scipy.linalg.LinAlgError:
             self._solve = lambda b, f=np.linalg.pinv(j2c, rcond=1e-12, hermitian=True): f @ b
 
+    def __reduce__(self):  # a copy would free the same C++ object twice
+        raise TypeError(f'{type(self).__name__} cannot be copied or pickled')
+
     def __del__(self):
         if getattr(self, '_h', None):
             _so.gridk_j_free(self._h)
