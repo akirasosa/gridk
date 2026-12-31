@@ -35,13 +35,15 @@ for xyz in geometries:                      # in Angstrom
     forces = -gradient                      # Hartree/Bohr
 ```
 
-In this version the gradient comes from PySCF's own code. It is the derivative
-of the energy that gridk computes, but it is not faster than before, and for
-large molecules it takes much longer than the energy.
+In this version the gradient comes from PySCF's own code. It is not faster than
+before, and for large molecules it takes much longer than the energy. As in any
+PySCF calculation, set `grid_response = True` on the gradient object to include
+the response of the functional's grid. The gradient is then the exact derivative
+of the energy.
 
 ## Install
 
-A C and a C++17 compiler are needed. The build takes about a minute.
+GCC 11 or newer, or Clang, is needed. The build takes about a minute.
 
     pip install git+https://github.com/akirasosa/gridk
 
@@ -73,7 +75,8 @@ grid, for the operator a/r + b erf(omega r)/r.
 
 K is integrated on a grid in one index pair and analytically in the other. The
 method is known as COSX or sn-LinK. J uses density fitting. On the same grid and
-with the same fitting basis, energies agree with PySCF's `COSX` to 1e-8 Hartree
+with the same fitting basis, energies agree with PySCF's `sgx_fit(mf, pjs=True)`
+at tight screening to 1e-8 Hartree
 for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP, HSE06 and LC-ωPBE.
 
 @ACC@
@@ -93,7 +96,7 @@ for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP, HSE06 and LC-ωPBE.
 - For J, the density of each pair of primitives is first written in Hermite
   Gaussians. A fitting function is a pure derivative of a Gaussian, so one short
   recurrence gives all the integrals that are needed. They are recomputed in
-  every iteration, so memory does not limit the size of the molecule.
+  every iteration, so memory grows only with the square of the basis size.
 - A range-separated functional needs one pass over the grid, not two.
 
 ## Limits
@@ -101,6 +104,7 @@ for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP, HSE06 and LC-ωPBE.
 - Real, symmetric density matrices. Others, such as those of TDDFT, fall back
   to PySCF.
 - Angular momentum up to g in the orbital basis and h in the fitting basis.
+- No second-order SCF (`newton()`) and no generalised Hartree-Fock.
 - With Cartesian d and f functions, J falls back to PySCF.
 - Up to about 20 atoms, plain density fitting (`mf.density_fit()`) is faster if
   its integrals fit in memory.
@@ -117,8 +121,10 @@ Integrals are compared with libcint for every operator and every instruction set
 of the machine, and energies with PySCF. `tests/test_exact.py` runs the generated
 statements for K in rational arithmetic against a textbook recurrence.
 
-After a change in `tools/`, write the kernels again:
+After a change in `tools/`, write the kernels again (`boys_tables.py` needs
+mpmath):
 
+    python tools/boys_tables.py src/boys_tables.h
     python tools/gen.py src/kernels.inc
     python tools/gen_j.py src/kernels_j.inc
 
