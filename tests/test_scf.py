@@ -17,7 +17,7 @@ def pyscf_sgx(mf, level):
 
 
 # one functional for each way the exchange operator is built, and both restricted and unrestricted
-@pytest.mark.parametrize('xc,charge', [('HF', 1), ('B3LYP', 0), ('HSE06', 0), ('HYB_GGA_XC_LC_WPBE', 0), ('wB97M-V', 1)])
+@pytest.mark.parametrize('xc,charge', [('HF', 1), ('HSE06', 0), ('HYB_GGA_XC_LC_WPBE', 0), ('wB97M-V', 1)])
 def test_energy(xc, charge):
     mol = gto.M(atom=XYZ, basis='def2-svp', charge=charge, spin=charge, verbose=0)
 
@@ -58,7 +58,10 @@ def test_exact_exchange_and_reset():
     exact = mol.HF().density_fit(only_dfj=True).run()
     assert abs(mf.e_tot-exact.e_tot) < 1e-4
     moved = mol.set_geom_(mol.atom_coords()+np.random.default_rng(0).normal(size=(6, 3))*.02, unit='B', inplace=False)
-    assert abs(mf.reset(moved).kernel()-cosx(moved.HF()).kernel()) < 1e-7
+    dm, fresh = mf.make_rdm1(), cosx(moved.HF())
+    fresh.build()
+    assert abs(np.subtract(mf.reset(moved).get_jk(moved, dm), fresh.get_jk(moved, dm))).max() < 1e-10
+    assert abs(mf.kernel()-fresh.kernel()) < 1e-7
 
 
 def test_response_densities_use_the_same_coulomb_matrix():

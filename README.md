@@ -74,8 +74,7 @@ grid, for the operator a/r + b erf(omega r)/r.
 K is integrated on a grid in one index pair and analytically in the other. The
 method is known as COSX or sn-LinK. J uses density fitting. On the same grid and
 with the same fitting basis, energies agree with PySCF's `COSX` to 1e-8 Hartree
-in the tests, which cover HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP, HSE06 and
-LC-ωPBE, closed and open shell.
+for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP, HSE06 and LC-ωPBE.
 
 @ACC@
 

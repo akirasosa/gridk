@@ -115,7 +115,7 @@ class _GridKKS:
 
     def get_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
         omega, long, short = self._numint.rsh_and_hybrid_coeff(self.xc, spin=self.mol.spin)
-        if omega == 0 or long == 0 or short == 0 or long == short or hermi != 1:
+        if long == short or long == 0 or short == 0 or hermi != 1:
             return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
         with self.with_df.combined(omega, short, long):
             return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
