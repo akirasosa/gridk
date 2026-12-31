@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gridk"
+version = "0.1.0"
+description = "Fast exact exchange and Coulomb matrices for PySCF on CPUs"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Akira Sosa" }]
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "threadpoolctl", "pyscf>=2.15,<2.16"]
+classifiers = [
+    "Programming Language :: C",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Repository = "https://github.com/akirasosa/gridk"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
