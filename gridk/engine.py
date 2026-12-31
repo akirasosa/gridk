@@ -9,6 +9,7 @@ sum_g w F^T A F with respect to D, which exact analytic forces need.
 import ctypes as ct
 import glob
 import os
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
@@ -46,8 +47,10 @@ def num_threads(n=None):
 
 
 def _pyscf_has_openmp():
-    with lib.with_omp_threads(2):
-        return lib.num_threads() == 2
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')  # PySCF warns when it has none
+        with lib.with_omp_threads(2):
+            return lib.num_threads() == 2
 
 
 @contextmanager
