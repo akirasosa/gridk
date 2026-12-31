@@ -58,14 +58,15 @@ class Engine(geometric.engine.Engine):
             return r
         mf.with_df.jk_force = timed
         de = g.kernel()
-        r = dict(e=e, gmax=float(abs(de).max()), cycles=mf.cycles, scf=t1-t0, force=time.perf_counter()-t1, jk_force=t['jk'], x=mol.atom_coords().tolist())
+        r = dict(e=e, gmax=float(abs(de).max()), cycles=mf.cycles, scf=t1-t0, force=time.perf_counter()-t1, jk_force=t['jk'], g=de.tolist(), x=mol.atom_coords().tolist())
         with open(log, 'a') as f:
             f.write(json.dumps(r)+'\n')
-        print(len(open(log).readlines()), '%.8f %.1e %d cycles, SCF %.0f s, force %.1f s (J and K %.1f s)' % tuple(r[k] for k in list(r)[:-1]), flush=True)
+        print(len(open(log).readlines()), '%.8f %.1e %d cycles, SCF %.0f s, force %.1f s (J and K %.1f s)' % tuple(r[k] for k in list(r)[:-2]), flush=True)
         return {'energy': e, 'gradient': de.ravel()}
 
 
 start = time.perf_counter()
 hess = {'hessian': 'file:'+sys.argv[7]} if len(sys.argv) > 7 else {}  # starting Hessian in Hartree/bohr^2, from any cheap method
-r = geometric.optimize.run_optimizer(customengine=Engine(), input=os.path.join(out, 'opt'), prefix=os.path.join(out, 'opt'), maxiter=200, **hess)
+r = geometric.optimize.run_optimizer(customengine=Engine(), input=os.path.join(out, 'opt'), prefix=os.path.join(out, 'opt'), maxiter=200,
+                                     coordsys='dlc', subfrctor=2, **hess)  # a DFT grid is not invariant to rotation: keep the molecule from turning
 print('converged', len(r), 'steps %.0f s' % (time.perf_counter()-start))
