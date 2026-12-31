@@ -11,7 +11,14 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Akira Sosa" }]
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "threadpoolctl", "pyscf>=2.15,<2.16"]
+dependencies = [
+    "numpy",
+    "scipy",
+    "threadpoolctl",
+    "pyscf>=2.15,<2.16",
+    # PySCF 2.15.1 has no wheel for Apple silicon.
+    "pyscf!=2.15.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 classifiers = [
     "Programming Language :: C",
     "Programming Language :: C++",

@@ -50,12 +50,13 @@ The forces of J and K are fast, see below.
 
 ## Install
 
-GCC 11 or newer, or Clang, is needed. The build takes about a minute.
+    uv add gridk        # or: pip install gridk
 
-    pip install git+https://github.com/akirasosa/gridk
+There are wheels for Linux on x86-64 and for macOS on Apple silicon. Elsewhere
+the package is compiled during installation, which needs GCC 11 or newer, or
+Clang, and takes about a minute. The same holds for the development version:
 
-On Apple silicon, install PySCF 2.15.0 first (`pip install pyscf==2.15.0`).
-PySCF 2.15.1 has no wheel for it.
+    uv add git+https://github.com/akirasosa/gridk
 
 On x86-64 the AVX-512, AVX2 and portable kernels are all built, and the best one
 for the machine is chosen at run time. `gridk.isa()` tells which one is in use.
