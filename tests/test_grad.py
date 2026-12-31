@@ -75,6 +75,10 @@ def test_weights_of_atoms_five_bohr_apart():
     out = grad.weight_response(g, at+x[own], w, own, e)
     ref = slope(lambda y: weights(y)[1] @ e, x, v, 1e-3)
     assert abs((out*v).sum()-ref) < 1e-7*abs(out).max()
+    # points near another atom, where the weight is far below the rounding error of the switching function
+    line = np.outer(np.linspace(4.5, 4.9, 400), [0, 0, 1.])
+    out = grad.weight_response(g, line, np.full(400, 1e-20), np.zeros(400, int), np.ones(400))
+    assert 0 < abs(out).max() < 1e-12
 
 
 @pytest.mark.parametrize('xc,kind', [('HF', 'R'), ('HF', 'U'), ('HF', 'RO'), ('B3LYP', 'U'), ('B3LYP', 'RO'), ('CAM-B3LYP', 'R'), ('HYB_GGA_XC_LC_BLYP', 'R')])
