@@ -48,6 +48,7 @@ def test_response_densities_use_the_same_coulomb_matrix():
     a, b = pyscf_sgx(mol.HF(), 0), cosx(mol.HF(), level=0)
     a.with_df.optk = False
     a.build(), b.build()
+    b.with_df.fit = 'one-sided'
     b.with_df._symm_ovlp_fit = a.with_df._symm_ovlp_fit = False
     for hermi in (0, 1):
         d = dm+dm.transpose(0, 2, 1) if hermi else dm
