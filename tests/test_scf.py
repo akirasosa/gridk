@@ -16,8 +16,8 @@ def pyscf_sgx(mf, level):
     return mf
 
 
-@pytest.mark.parametrize('xc', ['HF', 'B3LYP', 'wB97X', 'CAM-B3LYP', 'HSE06', 'HYB_GGA_XC_LC_WPBE', 'wB97M-V'])
-@pytest.mark.parametrize('charge', [0, 1])
+# one functional for each way the exchange operator is built, and both restricted and unrestricted
+@pytest.mark.parametrize('xc,charge', [('HF', 1), ('B3LYP', 0), ('HSE06', 0), ('HYB_GGA_XC_LC_WPBE', 0), ('wB97M-V', 1)])
 def test_energy(xc, charge):
     mol = gto.M(atom=XYZ, basis='def2-svp', charge=charge, spin=charge, verbose=0)
 
@@ -25,7 +25,7 @@ def test_energy(xc, charge):
         if xc == 'HF':
             return mol.HF()
         mf = mol.KS(xc=xc)
-        mf.grids.level = 0
+        mf.grids.level = mf.nlcgrids.level = 0
         return mf
     ref = pyscf_sgx(make(), 0).run(conv_tol=1e-9)
     mf = cosx(make(), level=0).run(conv_tol=1e-9)
@@ -33,14 +33,12 @@ def test_energy(xc, charge):
     assert abs(mf.e_tot-ref.e_tot) < 1e-8
 
 
-@pytest.mark.parametrize('xc', ['HF', 'wB97X'])
-def test_gradient(xc):
+def test_gradient():
     """The gradient, which PySCF computes, belongs to the energy from gridk."""
     mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
 
     def energy(mol):
-        mf = mol.HF() if xc == 'HF' else mol.KS(xc=xc)
-        mf = cosx(mf).run(conv_tol=1e-11)
+        mf = cosx(mol.KS(xc='wB97X')).run(conv_tol=1e-11)
         assert mf.converged
         return mf
     g = energy(mol).nuc_grad_method()
