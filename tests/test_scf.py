@@ -11,7 +11,7 @@ XYZ = 'C 0 .4 0; O 1.2 .2 0; N -.95 -.55 0; H -.4 1.44 0; H -.7 -1.5 0; H -1.95 
 def pyscf_sgx(mf, level):
     mf = mf.COSX()
     mf.with_df.grids_level_i = mf.with_df.grids_level_f = level
-    mf.with_df.dfj, mf.with_df.optk = True, False
+    mf.with_df.dfj = mf.with_df.optk = True  # with both, PySCF uses the two-sided overlap fit
     return mf
 
 
@@ -46,6 +46,7 @@ def test_response_densities_use_the_same_coulomb_matrix():
     mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
     dm = np.random.default_rng(1).normal(size=(2, mol.nao, mol.nao))
     a, b = pyscf_sgx(mol.HF(), 0), cosx(mol.HF(), level=0)
+    a.with_df.optk = False
     a.build(), b.build()
     b.with_df._symm_ovlp_fit = a.with_df._symm_ovlp_fit = False
     for hermi in (0, 1):
