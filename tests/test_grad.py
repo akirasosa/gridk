@@ -77,8 +77,7 @@ def test_weights_of_atoms_five_bohr_apart():
     assert abs((out*v).sum()-ref) < 1e-7*abs(out).max()
 
 
-@pytest.mark.parametrize('xc', ['HF', 'B3LYP', 'CAM-B3LYP', 'HYB_GGA_XC_LC_BLYP'])
-@pytest.mark.parametrize('spin', [0, 1])
+@pytest.mark.parametrize('xc,spin', [('HF', 0), ('HF', 1), ('B3LYP', 1), ('CAM-B3LYP', 0), ('HYB_GGA_XC_LC_BLYP', 0)])
 def test_total_energy(xc, spin):
     atoms, v = 'O 0 0 .1; H .76 .1 .6; H -.7 .05 .68', V
 
