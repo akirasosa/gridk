@@ -16,7 +16,7 @@ def pyscf_sgx(mf, level):
     return mf
 
 
-@pytest.mark.parametrize('xc', ['HF', 'B3LYP', 'wB97X', 'CAM-B3LYP', 'HSE06', 'HYB_GGA_XC_LC_WPBE'])
+@pytest.mark.parametrize('xc', ['HF', 'B3LYP', 'wB97X', 'CAM-B3LYP', 'HSE06', 'HYB_GGA_XC_LC_WPBE', 'wB97M-V'])
 @pytest.mark.parametrize('charge', [0, 1])
 def test_energy(xc, charge):
     mol = gto.M(atom=XYZ, basis='def2-svp', charge=charge, spin=charge, verbose=0)
@@ -30,7 +30,27 @@ def test_energy(xc, charge):
     ref = pyscf_sgx(make(), 0).run(conv_tol=1e-9)
     mf = cosx(make(), level=0).run(conv_tol=1e-9)
     assert ref.converged and mf.converged
-    assert abs(mf.e_tot-ref.e_tot) < 2e-7
+    assert abs(mf.e_tot-ref.e_tot) < 1e-8
+
+
+@pytest.mark.parametrize('xc', ['HF', 'wB97X'])
+def test_gradient(xc):
+    """The gradient, which PySCF computes, belongs to the energy from gridk."""
+    mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
+
+    def energy(mol):
+        mf = mol.HF() if xc == 'HF' else mol.KS(xc=xc)
+        mf = cosx(mf).run(conv_tol=1e-11)
+        assert mf.converged
+        return mf
+    g = energy(mol).nuc_grad_method()
+    g.grid_response = True
+    e = []
+    for step in (1e-3, -1e-3):
+        x = mol.atom_coords()
+        x[1, 0] += step
+        e.append(energy(mol.set_geom_(x, unit='B', inplace=False)).e_tot)
+    assert abs(g.kernel()[1, 0]-(e[0]-e[1])/2e-3) < 1e-6
 
 
 def test_exact_exchange_and_reset():
@@ -57,4 +77,4 @@ def test_response_densities_use_the_same_coulomb_matrix():
 
 def test_cartesian_basis():
     mol = gto.M(atom=XYZ, basis='def2-svp', cart=True, verbose=0)
-    assert abs(cosx(mol.HF(), level=0).kernel()-pyscf_sgx(mol.HF(), 0).kernel()) < 2e-7
+    assert abs(cosx(mol.HF(), level=0).kernel()-pyscf_sgx(mol.HF(), 0).kernel()) < 1e-8

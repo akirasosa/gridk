@@ -80,7 +80,7 @@ def bench_scf(mol, a):
         if os.path.exists(a.chkfile):
             mf.init_guess = 'chkfile'
     spent = {'J': 0., 'K': 0.}
-    if a.method != 'df':
+    if a.method == 'gridk':
         build = mf.with_df.get_jk
 
         def timed(dm, hermi=1, vhfopt=None, with_j=True, with_k=True, *args, **kw):

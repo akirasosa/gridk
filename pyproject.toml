@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "mpmath"]
+test = ["pytest"]
 
 [project.urls]
 Repository = "https://github.com/akirasosa/gridk"
