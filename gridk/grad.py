@@ -7,6 +7,7 @@ grid points. The derivative of the overlap fit P = (1 + s^-1 S)/2, s = sum_g w X
 """
 import ctypes as ct
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import scipy.linalg
@@ -15,7 +16,7 @@ from pyscf.dft.gen_grid import becke_lko
 from pyscf.grad import rhf as rhf_grad, rks as rks_grad, uhf as uhf_grad, uks as uks_grad
 from threadpoolctl import threadpool_limits
 
-from .engine import _GROUP, BLK, _d, _i, _p, _ptr, _so, num_threads
+from .engine import _GROUP, BLK, _d, _i, _p, _ptr, _shell_atoms, _so, num_threads
 
 _so.gridk_grad_k.restype, _so.gridk_grad_k.argtypes = ct.c_long, [_p, _i, _i, _i] + [_p]*7 + [_d, _i]
 _so.gridk_grad_j.restype, _so.gridk_grad_j.argtypes = None, [_p, _i, _i, _i] + [_p]*4 + [_d, _i]
@@ -23,9 +24,11 @@ _so.gridk_weight_grad.restype, _so.gridk_weight_grad.argtypes = None, [_i, _p, _
 _CHUNK = 64  # blocks held in memory at once; four arrays per basis function instead of one
 
 
-def _shell_atoms(mol):
-    """Atom of each shell in the order of engine._cart_shells."""
-    return np.array([mol.bas_atom(i) for i in range(mol.nbas) for _ in range(mol.bas_nctr(i))])
+@contextmanager
+def _workers(n):
+    """n Python threads, with one thread each in PySCF and BLAS."""
+    with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(n) as ex:
+        yield ex
 
 
 def _by_atom(atoms, x, natm):
@@ -55,19 +58,24 @@ def exchange(eng, dm, grids):
     """Derivative of Tr(K[dm] dm) for each atom, at fixed dm. The engine needs the atom of each grid point."""
     if eng.fit == 'one-sided':
         raise NotImplementedError("forces need the energy to be variational: use overlap fit 'two-sided' or none")
+    use = eng.w.ravel() != 0
+    atoms = eng.owner.ravel()[use]
+    if atoms.min(initial=0) < 0:
+        raise ValueError('the engine was built without the atom of each grid point')
     mol, nth, n, nc = eng.mol, num_threads(), eng.mol.nao, eng.c2s.shape[0]
     ao_atom = np.empty(n, int)
     for a, (_, _, p, q) in enumerate(mol.aoslice_by_atom()):
         ao_atom[p:q] = a
     left, right = eng._factor(dm)
-    fsh, sh_atom = np.zeros((len(eng.shell_atoms), 3)), eng.shell_atoms
+    sh_atom = _shell_atoms(mol)
+    fsh = np.zeros((len(sh_atom), 3))
     e, gp = np.zeros((eng.nblk, BLK)), np.zeros((eng.nblk, 3, BLK))      # energy per weight, derivative for each point
     fao = [np.zeros((n, 3)) for _ in range(nth)]
     acc = [np.zeros((n, nc)) for _ in range(nth)] if eng.fit else None
     m = min(_CHUNK, eng.nblk)
     buf_f, buf_g, buf_r, buf_w = np.empty((m, nc, BLK)), np.empty((m, nc, BLK)), np.empty((m, 3, BLK)), np.empty(m)
     f1 = np.empty_like(fsh)
-    with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(nth) as ex:
+    with _workers(nth) as ex:
         for b0 in range(0, eng.nblk, _CHUNK):
             b1 = min(b0+_CHUNK, eng.nblk)
             F, G, gR, wmax = buf_f[:b1-b0], buf_g[:b1-b0], buf_r[:b1-b0], buf_w[:b1-b0]
@@ -98,54 +106,57 @@ def exchange(eng, dm, grids):
                     e[b:b+len(w)//BLK] = np.einsum('bcg,bcg->bg', F[s], G[s])
                     gp[b:b+len(w)//BLK] = d.sum(axis=1).reshape(3, -1, BLK).transpose(1, 0, 2) - gR[s]*eng.w[b:b+len(w)//BLK, None]
             list(ex.map(after, range(nth)))
-        out = np.zeros((mol.natm, 3))
-        if eng.fit:
-            y = lib.dot(sum(acc), np.ascontiguousarray(eng.c2s))
-            c = scipy.linalg.solve(eng._grid_overlap(), lib.dot(y, np.ascontiguousarray(dm)), assume_a='sym')
-            ds = np.einsum('xij,ij->ix', mol.intor('int1e_ipovlp', comp=3), c+c.T)
-            np.subtract.at(out, ao_atom, ds)
-            c = lib.dot(c, np.ascontiguousarray((2*eng.proj-np.eye(n)).T))
-            c = (c+c.T)*.5
+    out = np.zeros((mol.natm, 3))
+    if eng.fit:
+        y = lib.dot(sum(acc), np.ascontiguousarray(eng.c2s))
+        c = scipy.linalg.solve(eng._grid_overlap(), lib.dot(y, np.ascontiguousarray(dm)), assume_a='sym')
+        ds = np.einsum('xij,ij->ix', mol.intor('int1e_ipovlp', comp=3), c+c.T)
+        np.subtract.at(out, ao_atom, ds)
+        c = lib.dot(c, np.ascontiguousarray((2*eng.proj-np.eye(n)).T))
+        c = (c+c.T)*.5
 
-            def fit(k):
-                for b in range(k*_GROUP, eng.nblk, nth*_GROUP):
-                    x, w, ix = eng._ao(b, min(b+_GROUP, eng.nblk), deriv=1)
-                    h, s = (c[np.ix_(ix, ix)] @ x[0].T).T, slice(b, b+len(w)//BLK)
-                    e[s] -= np.einsum('gi,gi->g', h, x[0]).reshape(-1, BLK)
-                    d = (x[1:]*(2*w[:, None]*h)).swapaxes(1, 2)
-                    fao[k][ix] += d.sum(axis=2).T
-                    gp[s] -= d.sum(axis=1).reshape(3, -1, BLK).transpose(1, 0, 2)
+        def fit(k):
+            for b in range(k*_GROUP, eng.nblk, nth*_GROUP):
+                x, w, ix = eng._ao(b, min(b+_GROUP, eng.nblk), deriv=1)
+                h, s = (c[np.ix_(ix, ix)] @ x[0].T).T, slice(b, b+len(w)//BLK)
+                e[s] -= np.einsum('gi,gi->g', h, x[0]).reshape(-1, BLK)
+                d = (x[1:]*(2*w[:, None]*h)).swapaxes(1, 2)
+                fao[k][ix] += d.sum(axis=2).T
+                gp[s] -= d.sum(axis=1).reshape(3, -1, BLK).transpose(1, 0, 2)
+        with _workers(nth) as ex:
             list(ex.map(fit, range(nth)))
     np.add.at(out, sh_atom, fsh)
     np.add.at(out, ao_atom, sum(fao))
-    use = eng.w.ravel() != 0
-    atoms, xyz = eng.owner.ravel()[use], eng.R.transpose(0, 2, 1).reshape(-1, 3)[use]
+    xyz = eng.R.transpose(0, 2, 1).reshape(-1, 3)[use]
     np.add.at(out, atoms, gp.transpose(0, 2, 1).reshape(-1, 3)[use])
     return out + weight_response(grids, xyz, eng.w.ravel()[use], atoms, e.ravel()[use])
 
 
 def coulomb(cou, dm):
     """Derivative of Tr(J[dm] dm)/2 for each atom, at fixed dm."""
+    if not cou.exact:
+        raise NotImplementedError('forces with a nearly linearly dependent fitting basis')
     mol, aux, nc = cou.mol, cou.auxmol, cou.c2s.shape[0]
     d, c = cou._density(dm)
     c_cart, ao, ax = np.ascontiguousarray(cou.aux_c2s @ c), _shell_atoms(mol), _shell_atoms(aux)
     fo, fx = np.empty((len(ao), 3)), np.empty((len(ax), 3))
     _so.gridk_grad_j(cou._h, nc, len(ao), len(ax), _ptr(d), _ptr(c_cart), _ptr(fo), _ptr(fx), cou.thr, num_threads())
-    out, loc = _by_atom(ao, fo, mol.natm)+_by_atom(ax, fx, mol.natm), aux.ao_loc_nr()
+    out = _by_atom(ao, fo, mol.natm)+_by_atom(ax, fx, mol.natm)
     for a, (s0, s1, p, q) in enumerate(aux.aoslice_by_atom()):
         if s1 > s0:
             v = aux.intor('int2c2e_ip1', comp=3, shls_slice=(s0, s1, 0, aux.nbas))
             out[a] += np.einsum('xpq,p,q->x', v, c[p:q], c, optimize=True)
-    assert loc[-1] == len(c)
     return out
 
 
 class _GridKGradients:
-    """The J and K terms are added per atom; PySCF's own J and K matrices are replaced by zeros."""
+    """The J and K terms are added per atom. PySCF's get_veff gets zeros in place of its derivative matrices."""
 
     __name_mixin__ = 'GridK'
 
     def get_jk(self, mol=None, dm=None, hermi=0, omega=None):
+        if not getattr(self, '_in_veff', False):
+            raise NotImplementedError('gridk has forces only, no derivative matrices of J and K')
         dm = np.asarray(dm)
         zero = np.zeros(dm.shape[:-2]+(3,)+dm.shape[-2:])
         return zero, zero.copy()
@@ -159,15 +170,20 @@ class _GridKGradients:
         if dm is None:
             dm = self.base.make_rdm1()
         self._jk_force = self.base.with_df.jk_force(self.base, dm)
-        return super().get_veff(mol, dm)
+        with lib.temporary_env(self, _in_veff=True):
+            return super().get_veff(mol, dm)
 
     def extra_force(self, atom_id, envs):
         return super().extra_force(atom_id, envs) + self._jk_force[atom_id]
 
 
 def make(mf):
-    if isinstance(mf, scf.rohf.ROHF):
-        raise NotImplementedError('forces of restricted open-shell methods')
+    """Gradient object for a mean-field object from cosx. Refuses what it would otherwise get wrong."""
+    if isinstance(mf, (scf.rohf.ROHF, scf.uhf.HF1e)):
+        raise NotImplementedError('forces of restricted open-shell and one-electron methods')
+    order = [c.__name__ for c in type(mf).__mro__]
+    if getattr(mf, 'with_solvent', None) is not None or 'QMMM' in order[order.index('_GridKSCF'):]:
+        raise NotImplementedError('call cosx first and add the solvent or the point charges to its result')
     ks, unrestricted = isinstance(mf, scf.hf.KohnShamDFT), isinstance(mf, scf.uhf.UHF)
     mod = (uks_grad if unrestricted else rks_grad) if ks else (uhf_grad if unrestricted else rhf_grad)
     return lib.set_class(mod.Gradients(mf), (_GridKGradients, mod.Gradients))

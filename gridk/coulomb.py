@@ -28,9 +28,11 @@ class Coulomb:
         aux, self.aux_c2s = _cart_shells(auxmol)
         self._h = _so.gridk_j_new(len(shells[0]), *map(_ptr, shells), len(aux[0]), *map(_ptr, aux), 1e-13)
         j2c = auxmol.intor('int2c2e', hermi=1)
+        self.exact = True  # False if part of a nearly dependent fitting basis is left out
         try:
             self._solve = lambda b, f=scipy.linalg.cho_factor(j2c, lower=True): scipy.linalg.cho_solve(f, b)
         except scipy.linalg.LinAlgError:
+            self.exact = False
             self._solve = lambda b, f=np.linalg.pinv(j2c, rcond=1e-12, hermitian=True): f @ b
 
     def __del__(self):

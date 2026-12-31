@@ -14,13 +14,23 @@ from .engine import Engine
 class GridK(sgx.SGX):
     """PySCF's SGX object with J and K from gridk. J is integral-direct density fitting, as in PySCF."""
 
-    _keys = {'tol', 'fit'}
+    _keys = {'tol'}
 
     def __init__(self, mol, auxbasis=None):
         super().__init__(mol, auxbasis)
         self.tol = 1e-9        # largest contribution to K that may be dropped, per shell pair and block
-        self.fit = 'two-sided'  # overlap fit: 'two-sided', 'one-sided' or None; forces exist for the first and last
         self._engines, self._mix, self._coulomb = {}, None, None
+
+    @property
+    def fit(self):
+        """Overlap fit: 'two-sided', 'one-sided' or None. Forces exist for the first and last."""
+        return None if not self.fit_ovlp else 'two-sided' if self._symm_ovlp_fit else 'one-sided'
+
+    @fit.setter
+    def fit(self, x):
+        if x not in ('two-sided', 'one-sided', None):
+            raise ValueError(f'unknown overlap fit {x}')
+        self.fit_ovlp, self._symm_ovlp_fit = x is not None, x == 'two-sided'
 
     def build(self, level=None):
         self._engines, self._coulomb = {}, None
@@ -62,6 +72,8 @@ class GridK(sgx.SGX):
         return self._get_engine(op)
 
     def _get_engine(self, op):
+        if any(e.fit != self.fit for e in self._engines.values()):
+            self._engines = {}
         if op not in self._engines:
             if self.grids is None:
                 self.build()
@@ -76,8 +88,11 @@ class GridK(sgx.SGX):
         from . import grad
         if self.mol.omega or not self._can_fit():
             raise NotImplementedError('forces with this fitting basis or a range-separated Coulomb term')
-        dm, coef, occ = np.asarray(dm), mf.mo_coeff, mf.mo_occ
-        spins = [(dm, coef, occ, .25)] if dm.ndim == 2 else [(dm[i], coef[i], occ[i], .5) for i in (0, 1)]
+        coef, occ, dm = getattr(dm, 'mo_coeff', None), getattr(dm, 'mo_occ', None), np.asarray(dm)
+        if dm.ndim == 2:
+            spins, f = [(dm, coef, occ)], .25
+        else:
+            spins, f = [(dm[i], None if coef is None else coef[i], None if coef is None else occ[i]) for i in (0, 1)], .5
         out = grad.coulomb(self._coulomb, sum(s[0] for s in spins))
         omega, long, short = mf._numint.rsh_and_hybrid_coeff(mf.xc, spin=self.mol.spin) if isinstance(mf, scf.hf.KohnShamDFT) else (0, 1, 1)
         if omega == 0:
@@ -86,7 +101,7 @@ class GridK(sgx.SGX):
             scale, op = long, (0., 1., omega)
         else:
             scale, op = short, (1., (long-short)/short, omega)
-        for d, c, o, f in spins if scale else ():
+        for d, c, o in spins if scale else ():
             out -= f*scale*grad.exchange(self._get_engine(op), lib.tag_array(d, mo_coeff=c, mo_occ=o), self.grids)
         return out
 
