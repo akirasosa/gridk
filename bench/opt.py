@@ -41,6 +41,8 @@ class Engine(geometric.engine.Engine):
         self.dm = None
 
     def calc_new(self, coords, dirname):
+        if done and 'g' in done[-1] and abs(coords-np.ravel(done[-1]['x'])).max() < 1e-6:  # where the last call stopped
+            return {'energy': done[-1]['e'], 'gradient': np.ravel(done[-1]['g'])}
         mol.set_geom_(coords.reshape(-1, 3), unit='B')
         mf, t0 = make(mol), time.perf_counter()
         dm0 = self.dm if self.dm is not None else (mf.init_guess_by_chkfile(chk) if done else None)
