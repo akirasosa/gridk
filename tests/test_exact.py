@@ -83,12 +83,12 @@ def run(src, la, lb, single, same, seed=0):
 @pytest.mark.parametrize('la,lb', [c for c in gen.CLS if sum(c) < 7])
 def test_kernel_is_exact(la, lb):
     for same in (False, True):
-        axis = gen.search(la, lb, same, iters=40)
+        axis = gen.search(gen.degrees(la, lb, same), same, iters=40)
         for single in (False, True):
             assert run(gen.kernel(la, lb, axis, single, same), la, lb, single, same)
 
 
 def test_a_wrong_kernel_is_rejected():
-    src = gen.kernel(2, 1, gen.search(2, 1, iters=40))
+    src = gen.kernel(2, 1, gen.search(gen.degrees(2, 1, False), iters=40))
     assert run(src, 2, 1, False, False)
     assert not run(src.replace('-Z*', '-X*', 1), 2, 1, False, False)

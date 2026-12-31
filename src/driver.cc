@@ -5,9 +5,10 @@
 #include <cstring>
 #include <thread>
 #include <vector>
-#include "isa.h"
+#include "pairs.h"
 extern "C" {
-#define DECL(isa) extern const ktab gridk_table_##isa[3]; extern const jtab *const gridk_jtable_##isa;
+#define DECL(isa) extern const ktab gridk_table_##isa[3]; extern const jtab *const gridk_jtable_##isa; \
+  extern const gtab gridk_gtable_##isa[3]; extern const jgtab *const gridk_jgtable_##isa;
 #ifdef HAVE_avx512
 DECL(avx512)
 #endif
@@ -25,30 +26,19 @@ std::vector<Isa> isas() {
 #ifdef HAVE_avx512
   if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl") &&
       __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512cd"))
-    v.push_back({"avx512", gridk_table_avx512, gridk_jtable_avx512});
+    v.push_back({"avx512", gridk_table_avx512, gridk_jtable_avx512, gridk_gtable_avx512, gridk_jgtable_avx512});
 #endif
 #ifdef HAVE_avx2
   if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2"))
-    v.push_back({"avx2", gridk_table_avx2, gridk_jtable_avx2});
+    v.push_back({"avx2", gridk_table_avx2, gridk_jtable_avx2, gridk_gtable_avx2, gridk_jgtable_avx2});
 #endif
 #endif
-  v.push_back({"generic", gridk_table_generic, gridk_jtable_generic});
+  v.push_back({"generic", gridk_table_generic, gridk_jtable_generic, gridk_gtable_generic, gridk_jgtable_generic});
   return v;
 }
 std::atomic<int> isa_index{0};
 }  // namespace
 Isa current_isa() { return isas()[isa_index]; }
-namespace {
-
-struct Pair {
-  int la, lb, oa, ob, K, off;  // la >= lb; oa, ob: Cartesian offsets
-  bool same_shell;
-  kfun f;
-  double AB[3], C[3];  // C: amplitude-weighted centre
-  double q, ext;       // summed amplitude, and extent beyond which 1/d decay is assumed
-};
-struct Pairs { int op; double omega; bool sr; std::vector<Pair> pair; std::vector<prim> prims; };
-}  // namespace
 
 extern "C" {
 int gridk_lmax() { return LMAX; }
@@ -71,7 +61,7 @@ void *gridk_pairs(int nsh, const int *l, const int *loc, const int *ptr, const d
   for (int i = 0; i < nsh; i++) for (int j = 0; j <= i; j++) {
     const int s = l[i] >= l[j] ? i : j, t = s == i ? j : i;
     const double *A = xyz + 3 * s, *B = xyz + 3 * t;
-    Pair P{}; P.la = l[s]; P.lb = l[t]; P.oa = loc[s]; P.ob = loc[t]; P.same_shell = i == j; P.off = int(S->prims.size());
+    Pair P{}; P.la = l[s]; P.lb = l[t]; P.oa = loc[s]; P.ob = loc[t]; P.same_shell = i == j; P.A_shell = s; P.B_shell = t; P.off = int(S->prims.size());
     double r2 = 0, cen[3] = {0, 0, 0};
     for (int d = 0; d < 3; d++) { P.AB[d] = A[d] - B[d]; r2 += P.AB[d] * P.AB[d]; }
     for (int x = ptr[s]; x < ptr[s + 1]; x++) for (int y = ptr[t]; y < ptr[t + 1]; y++) {
@@ -85,13 +75,15 @@ void *gridk_pairs(int nsh, const int *l, const int *loc, const int *ptr, const d
       const double amp = std::fabs(pf) * std::pow(std::sqrt(da) + w, P.la) * std::pow(std::sqrt(db) + w, P.lb) * (std::fabs(a) + (S->sr ? 0 : std::fabs(b)));
       if (amp < cutoff) continue;
       u.h = .5 / p; u.p = p; u.th2 = omega * omega / (omega * omega + p); u.pref = a * pf; u.plr = b * pf * std::sqrt(u.th2);
-      S->prims.push_back(u); P.q += amp; P.ext = std::max(P.ext, 3 / std::sqrt(p));
+      S->prims.push_back(u); S->b2.push_back(2 * ex[y]); P.q += amp;
+      P.dq += amp * (2 * ex[x] * (std::sqrt(da) + w) + P.la / (std::sqrt(da) + w) + 2 * ex[y] * (std::sqrt(db) + w) + P.lb / (std::sqrt(db) + w)); P.ext = std::max(P.ext, 3 / std::sqrt(p));
       for (int d = 0; d < 3; d++) cen[d] += amp * u.P[d];
     }
     P.K = int(S->prims.size()) - P.off;
     if (!P.K) continue;
     for (int d = 0; d < 3; d++) P.C[d] = cen[d] / P.q;
-    P.f = tab[P.la * (P.la + 1) / 2 + P.lb][P.K == 1][r2 < 1e-20];
+    P.same_centre = r2 < 1e-20;
+    P.f = tab[P.la * (P.la + 1) / 2 + P.lb][P.K == 1][P.same_centre];
     S->pair.push_back(P);
   }
   return S;
