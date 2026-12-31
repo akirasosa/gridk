@@ -1,4 +1,4 @@
-"""Optimise a geometry to convergence: opt.py molecule.json functional basis outdir [cosx level] [xc grid level]
+"""Optimise a geometry to convergence: opt.py molecule.json functional basis outdir [cosx level] [xc grid level] [hessian.txt]
 
 Every step is saved in outdir, and a second call continues from the last one.
 """
@@ -66,5 +66,6 @@ class Engine(geometric.engine.Engine):
 
 
 start = time.perf_counter()
-r = geometric.optimize.run_optimizer(customengine=Engine(), input=os.path.join(out, 'opt'), prefix=os.path.join(out, 'opt'), maxiter=200)
+hess = {'hessian': 'file:'+sys.argv[7]} if len(sys.argv) > 7 else {}  # starting Hessian in Hartree/bohr^2, from any cheap method
+r = geometric.optimize.run_optimizer(customengine=Engine(), input=os.path.join(out, 'opt'), prefix=os.path.join(out, 'opt'), maxiter=200, **hess)
 print('converged', len(r), 'steps %.0f s' % (time.perf_counter()-start))
