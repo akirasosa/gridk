@@ -2,7 +2,7 @@
 import mpmath as mp, sys
 from multiprocessing import Pool
 mp.mp.dps = 34
-LMAX = 13  # up to (gg|h)
+LMAX = 14  # up to the gradient of (gg|h)
 def F(L, T):
     if T < mp.mpf('1e-3'): return mp.nsum(lambda k: (-T)**k/mp.factorial(k)/(2*L+2*k+1), [0, 14])
     return mp.gammainc(L+mp.mpf(1)/2, 0, T)/(2*T**(L+mp.mpf(1)/2))
