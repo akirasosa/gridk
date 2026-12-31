@@ -59,7 +59,9 @@ g.kernel()
 
 The forces of J and K are the exact derivatives of the energies that gridk
 computes, including the motion of the grid points, the derivatives of the grid
-weights and that of the overlap fit. PySCF adds the exchange-correlation part.
+weights and that of the overlap fit. PySCF adds the exchange-correlation part,
+which now takes most of the time. Call `mf.nuc_grad_method()`; the classes in
+`pyscf.grad` do not know about gridk.
 Without `grid_response = True`, that part leaves out the motion of its own grid.
 Restricted, unrestricted and restricted open-shell objects work, also with
 range separation, and so do PySCF's interfaces to geometry optimizers.
@@ -125,7 +127,7 @@ for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP, HSE06 and LC-ωPBE.
 - Gradients with a solvent model or point charges need `cosx` first, as in
   `cosx(mf).PCM()`. There are no gradients for DFT+U.
 - With Cartesian d and f functions, J falls back to PySCF.
-- No forces for one-electron molecules or with Cartesian d and f functions.
+- No forces for one-electron molecules or with a Cartesian basis (`cart=True`).
 - Up to about 20 atoms, plain density fitting (`mf.density_fit()`) is faster if
   its integrals fit in memory.
 

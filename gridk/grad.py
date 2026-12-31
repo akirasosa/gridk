@@ -35,6 +35,8 @@ def weight_response(grids, coords, weights, atoms, e):
     if grids.becke_scheme is not becke_lko:
         raise NotImplementedError('forces with another partition of the grid')
     mol, n = grids.mol, grids.mol.natm
+    if not len(coords) == len(weights) == len(atoms) == len(e) or len(atoms) and not 0 <= np.min(atoms) <= np.max(atoms) < n:
+        raise ValueError('grid points without a valid atom')
     adj = np.zeros((n, n))
     if callable(grids.radii_adjust) and grids.atomic_radii is not None:
         f = grids.radii_adjust(mol, grids.atomic_radii)
@@ -166,7 +168,7 @@ class _GridKGradients:
 
 
 def make(mf):
-    if isinstance(mf, (scf.uhf.HF1e, scf.rohf.HF1e)):
+    if any(c.__name__ == 'HF1e' for c in type(mf).__mro__):  # one class for each kind of symmetry
         raise NotImplementedError('forces of one-electron methods, whose energy has no J and K')
     ks = isinstance(mf, scf.hf.KohnShamDFT)
     if isinstance(mf, scf.rohf.ROHF):  # before RHF, its base class

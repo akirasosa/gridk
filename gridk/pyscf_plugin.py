@@ -75,8 +75,8 @@ class GridK(sgx.SGX):
     def jk_force(self, mf, dm):
         """Derivatives of the Coulomb and exchange energies in mf for each atom, at fixed density matrices."""
         from . import grad
-        if self.mol.omega or not self._can_fit():
-            raise NotImplementedError('forces with this fitting basis or a range-separated Coulomb term')
+        if self.mol.omega or np.iscomplexobj(dm) or not self._can_fit():
+            raise NotImplementedError('forces with this fitting basis, a range-separated Coulomb term or complex orbitals')
         coef, occ, dm = getattr(dm, 'mo_coeff', None), getattr(dm, 'mo_occ', None), np.asarray(dm)
         if coef is not None and np.ndim(coef) != dm.ndim:
             coef = None
