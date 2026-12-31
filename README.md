@@ -3,13 +3,24 @@
 Hybrid DFT for drug-sized molecules on ordinary CPUs, as an add-on to
 [PySCF](https://pyscf.org).
 
-Range-separated hybrid functionals with diffuse triple-zeta basis sets, such as
-ωB97X/def2-TZVPD, are a common choice for drug-like molecules and for the
-reference data that machine-learned force fields are trained on. Their cost is
-dominated by exact exchange. gridk computes the exchange matrix K and the
-Coulomb matrix J with generated kernels, and leaves the rest to PySCF.
+Range-separated hybrid functionals with large basis sets are a common choice for
+drug-like molecules, and for the reference data of machine-learned force fields:
+the OMol25 set uses ωB97M-V/def2-TZVPD and SPICE uses ωB97M-D3(BJ)/def2-TZVPPD.
+Exact exchange makes these calculations slow. gridk computes the exchange matrix
+K and the Coulomb matrix J with generated kernels, and leaves the rest to PySCF.
 
-@TABLE@
+A whole ωB97X/def2-TZVPD energy on 4 cores of a server CPU:
+
+| Molecule | Atoms | Basis functions | Time with gridk |
+|---|---|---|---|
+| Ibuprofen | 33 | 723 | 1.5 min |
+| Imatinib | 68 | 1651 | 8.5 min |
+| Rapamycin | 144 | 3155 | 59 min |
+
+For ibuprofen, PySCF alone takes 2.5 minutes with density fitting and 11 minutes
+with its own seminumerical exchange. An Apple M1 laptop with gridk takes 1.7
+minutes. These runs use a coarser functional grid and a looser convergence limit
+than PySCF's defaults, see [Speed](#speed).
 
 ## Use
 
@@ -90,14 +101,45 @@ grid, for the operator a/r + b erf(omega r)/r.
 K is integrated on a grid in one index pair and analytically in the other. The
 method is known as COSX or sn-LinK. J uses density fitting. On the same grid and
 with the same fitting basis, energies agree with PySCF's `sgx_fit(mf, pjs=True)`
-at tight screening to 1e-8 Hartree
-for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP, HSE06 and LC-ωPBE.
+at tight screening to 1e-8 Hartree for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP,
+HSE06 and LC-ωPBE.
 
-@ACC@
+The grid itself adds an error. At the default level it was 9e-5 Hartree in the
+exchange energy of paracetamol and 1e-5 for ibuprofen, compared with analytic
+integrals for the same density.
 
 ## Speed
 
-@SPEED@
+Measured with PySCF 2.15.1 on 4 cores of a 2.1 GHz Xeon with AVX-512. One build
+of J and one of K at grid level 0, def2-TZVPD:
+
+| Molecule | Atoms | K | J | J with PySCF (density fitting, not stored) |
+|---|---|---|---|---|
+| Ibuprofen | 33 | 1.6 s | 0.3 s | 3.3 s |
+| Erlotinib | 52 | 5.1 s | 0.9 s | |
+| Imatinib | 68 | 8.3 s | 1.5 s | 24 s |
+| Rapamycin | 144 | 46 s | 8.5 s | 133 s |
+
+Level 1, the default, takes 1.7 to 1.9 times as long for K. PySCF's own
+seminumerical K takes 13 s for ibuprofen at level 0 and 26 s at level 1. Times
+vary by about 10% between runs.
+
+The rest of an iteration is mostly the exchange-correlation potential, which
+PySCF computes. In the rapamycin run above, all of it together takes about as
+long as J and K.
+
+To repeat the measurements after installing gridk, run from the source folder:
+
+    python bench/run.py k ibuprofen --level 0 --compare
+    python bench/run.py j ibuprofen --compare
+    python bench/run.py scf ibuprofen
+    python bench/run.py scf ibuprofen --with df
+    python bench/run.py scf ibuprofen --with sgx
+
+The whole calculations in the first table use grid level 1 for K, PySCF's grid
+level 1 for the functional and `conv_tol=1e-6`. PySCF's own defaults for the
+last two are 3 and 1e-9, which take longer. The geometries in `bench/molecules`
+were built from SMILES with RDKit and relaxed with the MMFF force field.
 
 ## How it works
 
@@ -157,5 +199,7 @@ mpmath):
 - F. Neese et al., Chem. Phys. 356, 98 (2009): COSX.
 - R. Izsák, F. Neese, J. Chem. Phys. 135, 144105 (2011): overlap fitting.
 - H. Laqua, T. H. Thompson, J. Kussmann, C. Ochsenfeld, J. Chem. Theory Comput. 16, 1456 (2020): sn-LinK.
+- P. Eastman et al., Sci. Data 10, 11 (2023): SPICE.
+- D. S. Levine et al., arXiv:2505.08762 (2025): OMol25.
 
 gridk is distributed under the MIT license.
