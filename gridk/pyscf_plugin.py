@@ -14,11 +14,12 @@ from .engine import Engine
 class GridK(sgx.SGX):
     """PySCF's SGX object with J and K from gridk. J is integral-direct density fitting, as in PySCF."""
 
-    _keys = {'tol'}
+    _keys = {'tol', 'fit'}
 
     def __init__(self, mol, auxbasis=None):
         super().__init__(mol, auxbasis)
         self.tol = 1e-9        # largest contribution to K that may be dropped, per shell pair and block
+        self.fit = 'two-sided'  # overlap fit: 'two-sided', 'one-sided' or None; forces exist for the first and last
         self._engines, self._mix, self._coulomb = {}, None, None
 
     def build(self, level=None):
@@ -58,13 +59,36 @@ class GridK(sgx.SGX):
             op = 0., 1., omega
         else:
             op = 1., -1., -omega
+        return self._get_engine(op)
+
+    def _get_engine(self, op):
         if op not in self._engines:
             if self.grids is None:
                 self.build()
             proj = next((e.proj for e in self._engines.values()), None)
-            self._engines[op] = Engine(self.mol, self.grids.coords, self.grids.weights, *op, fit_overlap=self.fit_ovlp, proj=proj)
+            self._engines[op] = Engine(self.mol, self.grids.coords, self.grids.weights, *op, fit=self.fit, proj=proj,
+                                       atoms=self.grids.atm_idx)
         self._engines[op].thr = self.tol
         return self._engines[op]
+
+    def jk_force(self, mf, dm):
+        """Derivatives of the Coulomb and exchange energies in mf for each atom, at fixed density matrices."""
+        from . import grad
+        if self.mol.omega or not self._can_fit():
+            raise NotImplementedError('forces with this fitting basis or a range-separated Coulomb term')
+        dm, coef, occ = np.asarray(dm), mf.mo_coeff, mf.mo_occ
+        spins = [(dm, coef, occ, .25)] if dm.ndim == 2 else [(dm[i], coef[i], occ[i], .5) for i in (0, 1)]
+        out = grad.coulomb(self._coulomb, sum(s[0] for s in spins))
+        omega, long, short = mf._numint.rsh_and_hybrid_coeff(mf.xc, spin=self.mol.spin) if isinstance(mf, scf.hf.KohnShamDFT) else (0, 1, 1)
+        if omega == 0:
+            scale, op = short, (1., 0., 0.)
+        elif short == 0:
+            scale, op = long, (0., 1., omega)
+        else:
+            scale, op = short, (1., (long-short)/short, omega)
+        for d, c, o, f in spins if scale else ():
+            out -= f*scale*grad.exchange(self._get_engine(op), lib.tag_array(d, mo_coeff=c, mo_occ=o), self.grids)
+        return out
 
     def get_jk(self, dm, hermi=1, vhfopt=None, with_j=True, with_k=True, direct_scf_tol=1e-13, omega=None):
         if with_k and (hermi != 1 or np.iscomplexobj(dm)):  # response densities
@@ -96,10 +120,20 @@ class GridK(sgx.SGX):
         return vj, vk
 
 
+class _GridKSCF:
+    __name_mixin__ = 'GridK'
+
+    def nuc_grad_method(self):
+        from . import grad
+        return grad.make(self)
+
+    Gradients = nuc_grad_method
+
+
 class _GridKKS:
     """Range-separated functionals: one pass for the short- and long-range exchange."""
 
-    __name_mixin__ = 'GridK'
+    __name_mixin__ = 'RSH'
 
     def get_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
         omega, long, short = self._numint.rsh_and_hybrid_coeff(self.xc, spin=self.mol.spin)
@@ -125,6 +159,7 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9):
     mf.with_df = df
     # Full builds: with increments, the dropped terms of successive steps add up and slow convergence.
     mf.rebuild_nsteps = 1
+    mf = lib.set_class(mf, (_GridKSCF, mf.__class__))
     if isinstance(mf, scf.hf.KohnShamDFT):
         mf = lib.set_class(mf, (_GridKKS, mf.__class__))
     return mf

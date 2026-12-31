@@ -83,36 +83,41 @@ def _blocks(xyz):
 class Engine:
     """Exchange matrices for one molecule, grid and operator a/r + b erf(omega r)/r."""
 
-    def __init__(self, mol, coords, weights, a=1., b=0., omega=0., thr=1e-9, fit_overlap=True, proj=None):
+    def __init__(self, mol, coords, weights, a=1., b=0., omega=0., thr=1e-9, fit='two-sided', proj=None, atoms=None):
+        if fit not in ('two-sided', 'one-sided', None):
+            raise ValueError(f'unknown overlap fit {fit}')
         if mol.nbas and max(mol.bas_angular(i) for i in range(mol.nbas)) > LMAX:
             raise NotImplementedError(f'angular momentum above {LMAX}')
         if b and omega <= 0:
             raise ValueError('omega must be positive')
-        self.mol, self.thr, self.npair = mol, thr, 0
+        self.mol, self.thr, self.npair, self.fit = mol, thr, 0, fit
+        self.shell_atoms = np.array([mol.bas_atom(i) for i in range(mol.nbas) for _ in range(mol.bas_nctr(i))])
         shells, self.c2s = _cart_shells(mol)
         self._h = _so.gridk_pairs(len(shells[0]), *map(_ptr, shells), a, b, omega, 1e-12)
         keep = weights != 0
-        coords, weights = coords[keep], weights[keep]
+        coords, weights, atoms = coords[keep], weights[keep], np.full(keep.sum(), -1) if atoms is None else atoms[keep]
         bl = _blocks(coords)
         self.nblk = len(bl)
         self.R, self.w = np.empty((len(bl), 3, BLK)), np.zeros((len(bl), BLK))
+        self.owner = np.full((len(bl), BLK), -1)  # atom that each point moves with
         for i, ix in enumerate(bl):
             k = len(ix)
             self.R[i, :, :k], self.R[i, :, k:], self.w[i, :k] = coords[ix].T, coords[ix[:1]].T, weights[ix]
-        self.proj = self._overlap_fit() if fit_overlap and proj is None else proj
+            self.owner[i, :k] = atoms[ix]
+        self.proj = self._overlap_fit() if fit and proj is None else proj
 
     def __del__(self):
         if getattr(self, '_h', None):
             _so.gridk_free(self._h)
 
-    def _ao(self, b0, b1):
-        x = self.mol.eval_gto('GTOval', self.R[b0:b1].transpose(0, 2, 1).reshape(-1, 3))
+    def _ao(self, b0, b1, deriv=0):
+        x = self.mol.eval_gto('GTOval_sph_deriv1' if deriv and not self.mol.cart else 'GTOval_cart_deriv1' if deriv else 'GTOval',
+                              self.R[b0:b1].transpose(0, 2, 1).reshape(-1, 3))
         w = self.w[b0:b1].ravel()
-        ix = np.flatnonzero((np.abs(x)*np.sqrt(np.abs(w))[:, None]).max(axis=0) > 1e-9)
-        return np.ascontiguousarray(x[:, ix]), w, ix
+        ix = np.flatnonzero((np.abs(x)*np.sqrt(np.abs(w))[:, None]).reshape(-1, x.shape[-1]).max(axis=0) > 1e-9)
+        return np.ascontiguousarray(x[..., ix]), w, ix
 
-    def _overlap_fit(self):
-        """S_grid^-1 S, which makes the numerical overlap exact (Izsak and Neese, 2011)."""
+    def _grid_overlap(self):
         n, nth = self.mol.nao, num_threads()
 
         def part(k):
@@ -122,12 +127,17 @@ class Engine:
                 s[np.ix_(ix, ix)] += x.T @ (x*w[:, None])
             return s
         with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(nth) as ex:
-            s = sum(ex.map(part, range(nth)))
-        return scipy.linalg.solve(s, self.mol.intor_symmetric('int1e_ovlp'), assume_a='sym')
+            return sum(ex.map(part, range(nth)))
 
-    def get_k(self, dm):
-        """K for one real symmetric density matrix."""
-        nth, nc, n = num_threads(), self.c2s.shape[0], self.mol.nao
+    def _overlap_fit(self):
+        """s^-1 S, which makes the numerical overlap s exact (Izsak and Neese, 2011). The two-sided form
+        applies half of the correction to each side, so that K stays the derivative of the energy."""
+        p = scipy.linalg.solve(self._grid_overlap(), self.mol.intor_symmetric('int1e_ovlp'), assume_a='sym')
+        return p if self.fit == 'one-sided' else (p+np.eye(len(p)))*.5
+
+    def _factor(self, dm):
+        """F = X left right^T in Cartesian functions; right is None if left is the product already."""
+        n = self.mol.nao
         c, occ = getattr(dm, 'mo_coeff', None), getattr(dm, 'mo_occ', None)
         low_rank = c is not None and np.ndim(c) == 2 and np.count_nonzero(occ)*2 < n
         if low_rank:  # F = (X C) (C occ)^T
@@ -139,6 +149,12 @@ class Engine:
         right = np.ascontiguousarray(right)
         if not low_rank:
             left, right = lib.dot(left, right.T), None
+        return left, right
+
+    def get_k(self, dm):
+        """K for one real symmetric density matrix."""
+        nth, nc, n = num_threads(), self.c2s.shape[0], self.mol.nao
+        left, right = self._factor(dm)
         acc = [np.zeros((n, nc)) for _ in range(nth)]
         self.npair, m = 0, min(_CHUNK, self.nblk)
         buf_f, buf_g, buf_w = np.empty((m, nc, BLK)), np.empty((m, nc, BLK)), np.empty(m)
@@ -154,7 +170,7 @@ class Engine:
                     big = np.abs(x).max(axis=1, initial=0)*np.abs(w)
                     for j in range(e-b):
                         s = slice(j*BLK, (j+1)*BLK)
-                        if low_rank:
+                        if right is not None:
                             np.dot(right, f[s].T, out=F[b-b0+j])
                         else:
                             F[b-b0+j] = f[s].T
@@ -168,4 +184,6 @@ class Engine:
                         acc[k][ix] += wx @ G[b-b0:e-b0].transpose(0, 2, 1).reshape(-1, nc)
                 list(ex.map(after, range(nth)))
         k = lib.dot(sum(acc), np.ascontiguousarray(self.c2s))
+        if self.fit == 'two-sided':
+            k = lib.dot(np.ascontiguousarray(self.proj.T), k)
         return (k+k.T)*.5
