@@ -1,0 +1,37 @@
+import os
+import platform
+import subprocess
+import sys
+
+from setuptools import Extension, setup
+from setuptools.command.build_ext import build_ext
+
+ISA = {'generic': []}
+if platform.machine() in ('x86_64', 'AMD64'):
+    ISA.update(avx2=['-march=x86-64-v3'], avx512=['-march=x86-64-v4', '-mprefer-vector-width=512'])
+elif sys.platform == 'darwin':
+    ISA['generic'] = ['-mcpu=apple-m1']
+
+
+class Build(build_ext):
+    def build_extension(self, ext):
+        out = os.path.abspath(self.get_ext_fullpath(ext.name))
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        os.makedirs(self.build_temp, exist_ok=True)
+        cc, cxx = os.environ.get('CC', 'cc'), os.environ.get('CXX', 'c++')
+        opt, jobs, objs = ['-O3', '-fPIC', '-Isrc', '-c'], [], []
+        for isa, flags in ISA.items():
+            objs.append(os.path.join(self.build_temp, isa+'.o'))
+            jobs.append([cc, *opt, '-ffast-math', *flags, f'-DISA={isa}', 'src/kernels.c', '-o', objs[-1]])
+        objs.append(os.path.join(self.build_temp, 'driver.o'))
+        jobs.append([cxx, *opt, '-std=c++17', *(f'-DHAVE_{i}' for i in ISA), 'src/driver.cc', '-o', objs[-1]])
+        procs = [subprocess.Popen(j) for j in jobs]
+        if any([p.wait() for p in procs]):
+            raise RuntimeError('compilation failed')
+        subprocess.check_call([cxx, '-shared', '-pthread', *objs, '-o', out])
+
+
+setup(name='gridk', version='0.1.0.dev0', packages=['gridk'], python_requires='>=3.9',
+      description='Fast seminumerical exchange for PySCF on CPUs',
+      install_requires=['numpy', 'scipy', 'pyscf>=2.10', 'threadpoolctl'],
+      ext_modules=[Extension('gridk._gridk', ['src/kernels.c', 'src/driver.cc'])], cmdclass={'build_ext': Build})
