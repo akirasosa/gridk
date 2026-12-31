@@ -5,6 +5,7 @@ import numpy as np
 from pyscf import lib, scf
 from pyscf.scf import dhf, ghf
 from pyscf.df.addons import make_auxmol
+from pyscf.grad import rohf as rohf_grad
 from pyscf.lib import logger
 from pyscf.sgx import sgx
 from pyscf.soscf.newton_ah import _CIAH_SOSCF
@@ -121,13 +122,14 @@ class _GridKSCF:
     def nuc_grad_method(self):
         # PySCF replaces the gradient of the object that was converted, so refuse if that one was special
         mro = type(self).__mro__
-        owner = next(c for c in mro[mro.index(sgx._SGXHF)+1:] if 'nuc_grad_method' in vars(c))
-        if owner.__module__ not in _PLAIN:
-            raise NotImplementedError(f'gradient of {owner.__name__} with gridk; if it adds a solvent or point '
-                                      'charges, call cosx() first and add them to its result')
+        for c in mro[mro.index(sgx._SGXHF)+1:]:
+            if 'nuc_grad_method' in vars(c) and c.__module__ not in _PLAIN:
+                raise NotImplementedError(f'gradient of {c.__name__} with gridk; if it adds a solvent or point '
+                                          'charges, call cosx() first and add them to its result')
         g = super().nuc_grad_method()
         g._pyscf_class = type(g)
-        return lib.set_class(g, (_GridKGradients, type(g)))
+        mixin = _GridKROGradients if isinstance(self, scf.rohf.ROHF) else _GridKGradients
+        return lib.set_class(g, (mixin, type(g)))
 
     Gradients = nuc_grad_method
 
@@ -158,6 +160,13 @@ class _GridKGradients:
         # PySCF's get_jk looks up its parent from the class of the object, which never ends for a subclass
         # such as the scanner that geometry optimisers use. Give it an object of its own class.
         return lib.view(self, self._pyscf_class).get_jk(*args, **kwargs)
+
+
+class _GridKROGradients(_GridKGradients):
+    """PySCF's seminumerical gradients treat ROHF as UHF. These two methods are what ROHF needs."""
+
+    make_rdm1e = rohf_grad.make_rdm1e
+    _tag_rdm1 = rohf_grad._tag_rdm1
 
 
 def cosx(mf, level=1, auxbasis=None, tol=1e-9):

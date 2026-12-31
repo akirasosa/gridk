@@ -33,12 +33,13 @@ def test_energy(xc, charge):
     assert abs(mf.e_tot-ref.e_tot) < 1e-8
 
 
-def test_gradient():
+@pytest.mark.parametrize('kind,charge', [('RKS', 0), ('ROKS', 1)])
+def test_gradient(kind, charge):
     """The gradient, which PySCF computes, belongs to the energy from gridk."""
-    mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
+    mol = gto.M(atom=XYZ, basis='def2-svp', charge=charge, spin=charge, verbose=0)
 
     def energy(mol):
-        mf = cosx(mol.KS(xc='wB97X')).run(conv_tol=1e-11)
+        mf = cosx(getattr(mol, kind)(xc='wB97X')).run(conv_tol=1e-11)
         assert mf.converged
         return mf
     g = energy(mol).nuc_grad_method()
@@ -100,4 +101,4 @@ def test_unsupported_objects_are_refused():
             cosx(mf)
     cosx(mol.HF()).PCM().nuc_grad_method()
     with pytest.raises(NotImplementedError):  # PySCF would leave out the solvent
-        cosx(mol.HF().PCM()).nuc_grad_method()
+        cosx(mol.HF().PCM().density_fit()).nuc_grad_method()
