@@ -33,6 +33,22 @@ for the machine is chosen at run time. `gridk.isa()` tells which one is in use.
 On macOS, install PySCF 2.15.0 first (`pip install pyscf==2.15.0`). At the time
 of writing, 2.15.1 has no wheel for macOS.
 
+## Forces
+
+```python
+g = mf.nuc_grad_method()
+g.grid_response = True   # PySCF's switch for the exchange-correlation grid
+g.kernel()
+```
+
+The forces of J and K are the exact derivatives of the energies that gridk
+computes, including the motion of the grid points, the derivatives of the grid
+weights and that of the overlap fit. PySCF adds the exchange-correlation part.
+Without `grid_response = True`, that part leaves out the motion of its own grid.
+Restricted and unrestricted Hartree-Fock and Kohn-Sham objects work, also with
+range separation, and so do PySCF's interfaces to geometry optimizers.
+`bench/opt.py` runs a whole optimization with geomeTRIC.
+
 ## Options
 
 `cosx(mf, level=1, auxbasis=None, tol=1e-9)`
@@ -103,6 +119,12 @@ code has no Boys function, so it was given the one from gridk.
   Gaussian, so one short recurrence gives all the integrals that are needed.
 - A range-separated functional needs one pass over the grid, not two.
 
+- The forces use the same recipe with [e|0] one degree lower and higher. The
+  product of the two density factors is formed first, so each force component is
+  one sum over [e|0] (`tools/gen_grad.py`, `tools/gen_jgrad.py`).
+- The derivative of the weights is computed here, because that of PySCF 2.15.1 is
+  slightly off for atoms about 5 bohr apart.
+
 ## Limits
 
 - Real, symmetric density matrices. Others, such as those of TDDFT, fall back
@@ -111,7 +133,8 @@ code has no Boys function, so it was given the one from gridk.
 - With Cartesian d and f functions, J falls back to PySCF.
 - For small molecules (up to about 20 atoms with def2-TZVPD), density fitting
   is faster if it fits in memory.
-- Analytic gradients use PySCF's code.
+- No forces for restricted open-shell methods, for Cartesian d and f functions, or
+  with `mf.with_df.fit = 'one-sided'`.
 
 ## Tests
 
@@ -120,7 +143,8 @@ code has no Boys function, so it was given the one from gridk.
     pytest
 
 Integrals are compared with libcint for every operator and every instruction set
-of the machine. SCF energies are compared with PySCF. `tests/test_exact.py` runs
+of the machine. SCF energies are compared with PySCF,
+and forces with finite differences of the energy. `tests/test_exact.py` runs
 the generated C statements in rational arithmetic against a textbook recurrence.
 
 ## References
