@@ -93,8 +93,11 @@ def test_wrapping_twice_and_unwrapping():
         assert abs(e2-e) < 1e-8
 
 
-@pytest.mark.parametrize('wrap', [lambda mf: mf.newton(), lambda mf: mf.PCM(), lambda mf: mf.to_ghf()])
-def test_unsupported_objects_are_refused(wrap):
+def test_unsupported_objects_are_refused():
     mol = gto.M(atom='H 0 0 0; F 0 0 .9', basis='def2-svp', verbose=0)
-    with pytest.raises(NotImplementedError):
-        cosx(wrap(mol.HF()))
+    for mf in (mol.HF().newton(), mol.GHF()):
+        with pytest.raises(NotImplementedError):
+            cosx(mf)
+    cosx(mol.HF()).PCM().nuc_grad_method()
+    with pytest.raises(NotImplementedError):  # PySCF would leave out the solvent
+        cosx(mol.HF().PCM()).nuc_grad_method()

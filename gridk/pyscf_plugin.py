@@ -6,9 +6,7 @@ from pyscf import lib, scf
 from pyscf.scf import dhf, ghf
 from pyscf.df.addons import make_auxmol
 from pyscf.lib import logger
-from pyscf.qmmm.itrf import QMMM
 from pyscf.sgx import sgx
-from pyscf.solvent._attach_solvent import _Solvation
 from pyscf.soscf.newton_ah import _CIAH_SOSCF
 
 from .coulomb import LAUX, Coulomb
@@ -112,10 +110,21 @@ class GridK(sgx.SGX):
         return vj, vk
 
 
+# modules whose SCF classes have no terms of their own in the gradient
+_PLAIN = {'pyscf.'+m for m in ('scf.hf', 'scf.uhf', 'scf.rohf', 'dft.rks', 'dft.uks', 'dft.roks',
+                               'dft.rks_symm', 'dft.uks_symm', 'df.df_jk')}
+
+
 class _GridKSCF:
     __name_mixin__ = 'GridK'
 
     def nuc_grad_method(self):
+        # PySCF replaces the gradient of the object that was converted, so refuse if that one was special
+        mro = type(self).__mro__
+        owner = next(c for c in mro[mro.index(sgx._SGXHF)+1:] if 'nuc_grad_method' in vars(c))
+        if owner.__module__ not in _PLAIN:
+            raise NotImplementedError(f'gradient of {owner.__name__} with gridk; if it adds a solvent or point '
+                                      'charges, call cosx() first and add them to its result')
         g = super().nuc_grad_method()
         g._pyscf_class = type(g)
         return lib.set_class(g, (_GridKGradients, type(g)))
@@ -160,8 +169,6 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9):
         raise TypeError('an SCF object is needed')
     if isinstance(mf, (ghf.GHF, dhf.DHF, _CIAH_SOSCF)):
         raise NotImplementedError('gridk supports restricted and unrestricted SCF without newton()')
-    if isinstance(mf, (_Solvation, QMMM)):  # PySCF would leave the environment out of the gradient
-        raise NotImplementedError('call cosx() first and add the solvent or the point charges to its result')
     mf = sgx.sgx_fit(mf, auxbasis=auxbasis, pjs=True)
     old = mf.with_df
     df = GridK(old.mol, old._auxbasis)
