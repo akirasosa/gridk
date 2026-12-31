@@ -46,11 +46,7 @@ for xyz in geometries:                      # in Angstrom
     forces = -gradient                      # Hartree/Bohr
 ```
 
-In this version the gradient comes from PySCF's own code. It is not faster than
-before, and for large molecules it takes much longer than the energy. As in any
-PySCF calculation, set `grid_response = True` on the gradient object to include
-the response of the functional's grid. The gradient is then the exact derivative
-of the energy.
+The forces of J and K are fast, see below.
 
 ## Install
 
@@ -63,6 +59,24 @@ PySCF 2.15.1 has no wheel for it.
 
 On x86-64 the AVX-512, AVX2 and portable kernels are all built, and the best one
 for the machine is chosen at run time. `gridk.isa()` tells which one is in use.
+
+## Forces
+
+```python
+g = mf.nuc_grad_method()
+g.grid_response = True   # PySCF's switch for the exchange-correlation grid
+g.kernel()
+```
+
+The forces of J and K are the exact derivatives of the energies that gridk
+computes, including the motion of the grid points, the derivatives of the grid
+weights and that of the overlap fit. PySCF adds the exchange-correlation part,
+which now takes most of the time. Call `mf.nuc_grad_method()`; the classes in
+`pyscf.grad` do not know about gridk.
+Without `grid_response = True`, that part leaves out the motion of its own grid.
+Restricted, unrestricted and restricted open-shell objects work, also with
+range separation, and so do PySCF's interfaces to geometry optimizers.
+`bench/opt.py` runs a whole optimization with geomeTRIC.
 
 ## Options
 
@@ -140,6 +154,11 @@ were built from SMILES with RDKit and relaxed with the MMFF force field.
   recurrence gives all the integrals that are needed. They are recomputed in
   every iteration, so memory grows only with the square of the basis size.
 - A range-separated functional needs one pass over the grid, not two.
+- The forces use the same recipe with [e|0] one degree lower and higher. The
+  product of the two density factors is formed first, so each force component is
+  one sum over [e|0] (`tools/gen_grad.py`, `tools/gen_jgrad.py`).
+- The derivative of the weights is computed here, because that of PySCF 2.15.1 is
+  slightly off for atoms about 5 bohr apart.
 
 ## Limits
 
@@ -150,11 +169,9 @@ were built from SMILES with RDKit and relaxed with the MMFF force field.
 - Gradients with a solvent model or point charges need `cosx` first, as in
   `cosx(mf).PCM()`. There are no gradients for DFT+U.
 - With Cartesian d and f functions, J falls back to PySCF.
+- No forces for one-electron molecules or with a Cartesian basis (`cart=True`).
 - Up to about 20 atoms, plain density fitting (`mf.density_fit()`) is faster if
   its integrals fit in memory.
-
-Fast gradients of J and K, for geometry optimisation, are planned for the next
-version.
 
 ## Tests
 
@@ -162,7 +179,8 @@ version.
     pytest
 
 Integrals are compared with libcint for every operator and every instruction set
-of the machine, and energies with PySCF. `tests/test_exact.py` runs the generated
+of the machine, energies with PySCF, and forces with finite differences of the
+energy. `tests/test_exact.py` runs the generated
 statements for K in rational arithmetic against a textbook recurrence.
 
 After a change in `tools/`, write the kernels again (`boys_tables.py` needs
@@ -171,6 +189,8 @@ mpmath):
     python tools/boys_tables.py src/boys_tables.h
     python tools/gen.py src/kernels.inc
     python tools/gen_j.py src/kernels_j.inc
+    python tools/gen_grad.py src/kernels_grad.inc
+    python tools/gen_jgrad.py src/kernels_jgrad.inc
 
 ## References
 

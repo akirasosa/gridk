@@ -17,9 +17,9 @@ def dec(a, i): b = list(a); b[i] -= 1; return tuple(b)
 def nm(a, m): return f"B{m}" if sum(a) == 0 else "I%d%d%d_%d" % (*a, m)
 PA = ['PAx', 'PAy', 'PAz']; PC = ['X', 'Y', 'Z']
 
-def recurrence(la, lb, axis, sc):
+def recurrence(orders, axis, sc):
     """Nodes (name, expression, dependencies) in demand order, and the operation count.
-    axis[e] is the direction lowered for e. sc: both shells share a centre, so PA = 0."""
+    orders: the degrees |e| wanted. axis[e] is the direction lowered for e. sc: both shells share a centre, so PA = 0."""
     nodes, done, ops = [], {}, 0
     def diff(a, m):
         nonlocal ops
@@ -40,24 +40,26 @@ def recurrence(la, lb, axis, sc):
             d = diff(dec(a1, i), m); dep.append(d); ops += not sc
             e += f"+{'' if a1[i] == 1 else 'SET1(%r)*' % float(a1[i])}{d}"
         done[k] = n = nm(a, m); nodes.append((n, e, tuple(dep))); return n
-    for l in range(la+lb if sc else la, la+lb+1):
+    for l in orders:
         for e in comps(l): I(e, 0)
     return nodes, ops
 
-def live(nodes, la, lb, sc):
+def live(nodes, orders):
     """Largest number of values alive at once."""
     last = {x: i for i, (_, _, d) in enumerate(nodes) for x in d}
-    for l in range(la+lb if sc else la, la+lb+1):
+    for l in orders:
         for e in comps(l): last[nm(e, 0)] = len(nodes)
     ends = [0]*(len(nodes)+1); cur = peak = 0
     for n, _, _ in nodes: ends[last[n]] += 1
     for i in range(len(nodes)): cur += 1; peak = max(peak, cur); cur -= ends[i]
     return peak
 
-def search(la, lb, sc=False, seed=0, iters=1500, lam=.15):
-    rng = random.Random(seed); es = [e for l in range(1, la+lb+1) for e in comps(l)]
+def degrees(la, lb, sc): return range(la+lb if sc else la, la+lb+1)
+
+def search(orders, sc=False, seed=0, iters=1500, lam=.15):
+    rng = random.Random(seed); es = [e for l in range(1, max(orders)+1) for e in comps(l)]
     opt = {e: [i for i in range(3) if e[i]] for e in es}; free = [e for e in es if len(opt[e]) > 1]; best = None
-    def score(ax): n, o = recurrence(la, lb, ax, sc); return o+lam*live(n, la, lb, sc)
+    def score(ax): n, o = recurrence(orders, ax, sc); return o+lam*live(n, orders)
     for _ in range(4):
         ax = {e: rng.choice(opt[e]) for e in es}; s = score(ax)
         for _ in range(iters//4 if free else 0):
@@ -72,7 +74,7 @@ def name(la, lb, one, sc): return f"k{la}{lb}{'m' if one else 'n'}{'c' if sc els
 
 def kernel(la, lb, axis, one=False, sc=False):
     """C text. one: a single primitive pair, so nothing is accumulated."""
-    nodes, _ = recurrence(la, lb, axis, sc); L = la+lb; ca, cb = comps(la), comps(lb)
+    nodes, _ = recurrence(degrees(la, lb, sc), axis, sc); L = la+lb; ca, cb = comps(la), comps(lb)
     bet = [q for l in range(lb, (lb if sc else 0)-1, -1) for q in comps(l)]
     T, mon = {}, {}
     for q in bet:
@@ -111,7 +113,7 @@ def kernel(la, lb, axis, one=False, sc=False):
 def work(c):
     o = ""
     for sc in (False, True):
-        ax = search(*c, sc)
+        ax = search(degrees(*c, sc), sc)
         for one in (False, True): o += kernel(*c, ax, one, sc)
     return o
 if __name__ == '__main__':

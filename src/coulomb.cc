@@ -1,46 +1,9 @@
 // Density-fitted Coulomb matrix without stored three-centre integrals.
 // d_P = sum_ab (P|ab) D_ab and J_ab = sum_P (ab|P) c_P, both through the Hermite Gaussians of each
 // primitive pair, so that the cost per pair and fitting function does not depend on the number of ab.
-#include <algorithm>
-#include <array>
-#include <atomic>
-#include <cmath>
-#include <functional>
-#include <thread>
-#include <vector>
-#include "isa.h"
+#include "coulomb.h"
+using namespace coulomb;
 namespace {
-int ncart(int l) { return (l + 1) * (l + 2) / 2; }
-std::vector<std::array<int, 3>> cart(int l) {
-  std::vector<std::array<int, 3>> v;
-  for (int x = l; x >= 0; x--) for (int y = l - x; y >= 0; y--) v.push_back({x, y, l - x - y});
-  return v;
-}
-constexpr int NH = (2 * LMAX + 1) * (2 * LMAX + 2) * (2 * LMAX + 3) / 6;  // Hermite functions of a (gg) pair
-struct Prim { double P[3], PA[3], PB[3], p, pref, amp; };
-struct Pair { int la, lb, oa, ob, off, K; double factor; };
-struct Aux {  // fitting primitives of one degree
-  int n = 0, ld = 0;
-  std::vector<double> Q, w;  // [4][ld]; weight of each primitive
-  std::vector<int> loc;      // first Cartesian function of the shell
-};
-struct Coulomb {
-  std::vector<Pair> pair; std::vector<Prim> prims; Aux aux[LAUX + 1]; int naux = 0;
-  int hermite[2 * LMAX + 1][2 * LMAX + 1][2 * LMAX + 1];
-};
-// E[i][j][t] for one direction
-using Table = double[LMAX + 1][LMAX + 1][2 * LMAX + 2];
-void expansion(int la, int lb, double pa, double pb, double p, Table E) {
-  const double h = .5 / p;
-  auto step = [&](const double *f, double x, int n, double *g) {
-    for (int t = 0; t <= n + 1; t++) g[t] = (t ? h * f[t - 1] : 0) + (t <= n ? x * f[t] : 0) + (t < n ? (t + 1) * f[t + 1] : 0);
-  };
-  E[0][0][0] = 1;
-  for (int i = 0; i <= la; i++) {
-    if (i) step(E[i - 1][0], pa, i - 1, E[i][0]);
-    for (int j = 1; j <= lb; j++) step(E[i][j - 1], pb, i + j - 1, E[i][j]);
-  }
-}
 // Visit every Hermite term of every product a*b: f(a, b, hermite index, coefficient)
 template <class F> void expand(const Coulomb &S, const Pair &s, const Prim &u, const std::array<int, 3> *ca, const std::array<int, 3> *cb, F f) {
   Table E[3];
@@ -52,12 +15,6 @@ template <class F> void expand(const Coulomb &S, const Pair &s, const Prim &u, c
       for (int k = 0; k <= ca[a][2] + cb[b][2]; k++) f(a, b, h[k], xy * z[k]);
     }
   }
-}
-void parallel(int nthread, int n, const std::function<void(int, std::atomic<int> &)> &f) {
-  std::atomic<int> next{0}; std::vector<std::thread> pool;
-  for (int t = 1; t < nthread; t++) pool.emplace_back([&, t] { f(t, next); });
-  f(0, next);
-  for (auto &t : pool) t.join();
 }
 }  // namespace
 
@@ -71,11 +28,11 @@ void *gridk_j_new(int nsh, const int *l, const int *loc, const int *ptr, const d
   for (int k = 0; k <= 2 * LMAX; k++) for (auto &t : cart(k)) S->hermite[t[0]][t[1]][t[2]] = n++;
   for (int i = 0; i < nsh; i++) for (int j = 0; j <= i; j++) {
     const double *A = xyz + 3 * i, *B = xyz + 3 * j;
-    Pair s{l[i], l[j], loc[i], loc[j], int(S->prims.size()), 0, i == j ? 1. : 2.};
+    Pair s{l[i], l[j], loc[i], loc[j], int(S->prims.size()), 0, i == j ? 1. : 2., i, j};
     double r2 = 0;
     for (int d = 0; d < 3; d++) r2 += (A[d] - B[d]) * (A[d] - B[d]);
     for (int x = ptr[i]; x < ptr[i + 1]; x++) for (int y = ptr[j]; y < ptr[j + 1]; y++) {
-      Prim u; u.p = ex[x] + ex[y]; u.pref = std::exp(-ex[x] * ex[y] / u.p * r2) * co[x] * co[y];
+      Prim u; u.p = ex[x] + ex[y]; u.alpha = ex[x]; u.pref = std::exp(-ex[x] * ex[y] / u.p * r2) * co[x] * co[y];
       double da = 0, db = 0;
       for (int d = 0; d < 3; d++) {
         u.P[d] = (ex[x] * A[d] + ex[y] * B[d]) / u.p; u.PA[d] = u.P[d] - A[d]; u.PB[d] = u.P[d] - B[d];
@@ -96,7 +53,7 @@ void *gridk_j_new(int nsh, const int *l, const int *loc, const int *ptr, const d
     a.ld = (a.n + 7) / 8 * 8; a.Q.assign(4 * size_t(a.ld), 1.);
     for (int i = 0, m = 0; i < nax; i++) if (al[i] == k) for (int x = aptr[i]; x < aptr[i + 1]; x++, m++) {
       for (int d = 0; d < 3; d++) a.Q[d * a.ld + m] = axyz[3 * i + d];
-      a.Q[3 * a.ld + m] = aex[x]; a.loc.push_back(aloc[i]);
+      a.Q[3 * a.ld + m] = aex[x]; a.loc.push_back(aloc[i]); a.shell.push_back(i);
       a.w.push_back(2 * std::pow(M_PI, 2.5) / aex[x] * aco[x] / std::pow(-2 * aex[x], k));
     }
   }

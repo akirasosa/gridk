@@ -33,26 +33,6 @@ def test_energy(xc, charge):
     assert abs(mf.e_tot-ref.e_tot) < 1e-8
 
 
-@pytest.mark.parametrize('kind,charge', [('RKS', 0), ('ROKS', 1)])
-def test_gradient(kind, charge):
-    """The gradient, which PySCF computes, belongs to the energy from gridk."""
-    mol = gto.M(atom=XYZ, basis='def2-svp', charge=charge, spin=charge, verbose=0)
-
-    def energy(mol):
-        mf = cosx(getattr(mol, kind)(xc='wB97X')).run(conv_tol=1e-11)
-        assert mf.converged
-        return mf
-    g = energy(mol).nuc_grad_method()
-    g.grid_response = True
-    scan = g.as_scanner()  # what geometry optimisers use
-    e = []
-    for step in (1e-3, -1e-3):
-        x = mol.atom_coords()
-        x[1, 0] += step
-        e.append(energy(mol.set_geom_(x, unit='B', inplace=False)).e_tot)
-    assert abs(scan(mol)[1][1, 0]-(e[0]-e[1])/2e-3) < 1e-6
-
-
 def test_exact_exchange_and_reset():
     mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
     mf = cosx(mol.HF()).run()

@@ -5,7 +5,6 @@ import numpy as np
 from pyscf import lib, scf
 from pyscf.scf import dhf, ghf
 from pyscf.df.addons import make_auxmol
-from pyscf.grad import rohf as rohf_grad
 from pyscf.lib import logger
 from pyscf.sgx import sgx
 from pyscf.soscf.newton_ah import _CIAH_SOSCF
@@ -18,23 +17,11 @@ class GridK(sgx.SGX):
     """PySCF's SGX object with J and K from gridk. J is integral-direct density fitting, as in PySCF."""
 
     _keys = {'tol'}
-    _pjs = None
 
     def __init__(self, mol, auxbasis=None):
         super().__init__(mol, auxbasis)
         self.tol = 1e-9        # largest contribution to K that may be dropped, per shell pair and block
         self._engines, self._mix, self._coulomb = {}, None, None
-
-    @property
-    def _pjs_data(self):
-        """Screening data and overlap fit of PySCF's own code, which its gradients expect to find."""
-        if self._pjs is None and self._opt is not None:
-            self._build_pjs(1e-13)
-        return self._pjs
-
-    @_pjs_data.setter
-    def _pjs_data(self, data):
-        self._pjs = data
 
     def build(self, level=None):
         self._engines, self._coulomb = {}, None
@@ -73,13 +60,41 @@ class GridK(sgx.SGX):
             op = 0., 1., omega
         else:
             op = 1., -1., -omega
+        return self._get_engine(op)
+
+    def _get_engine(self, op):
         if op not in self._engines:
             if self.grids is None:
                 self.build()
             proj = next((e.proj for e in self._engines.values()), None)
-            self._engines[op] = Engine(self.mol, self.grids.coords, self.grids.weights, *op, fit_overlap=self.fit_ovlp, proj=proj)
+            self._engines[op] = Engine(self.mol, self.grids.coords, self.grids.weights, *op, fit_overlap=self.fit_ovlp, proj=proj,
+                                       atoms=self.grids.atm_idx)
         self._engines[op].thr = self.tol
         return self._engines[op]
+
+    def jk_force(self, mf, dm):
+        """Derivatives of the Coulomb and exchange energies in mf for each atom, at fixed density matrices."""
+        from . import grad
+        if self.mol.omega or np.iscomplexobj(dm) or not self._can_fit():
+            raise NotImplementedError('forces with this fitting basis, a range-separated Coulomb term or complex orbitals')
+        coef, occ, dm = getattr(dm, 'mo_coeff', None), getattr(dm, 'mo_occ', None), np.asarray(dm)
+        if coef is not None and np.ndim(coef) != dm.ndim:
+            coef = None
+        if dm.ndim == 2:
+            spins, f = [(dm, coef, occ)], .25
+        else:
+            spins, f = [(dm[i], None if coef is None else coef[i], None if coef is None else occ[i]) for i in (0, 1)], .5
+        out = grad.coulomb(self._coulomb, sum(s[0] for s in spins))
+        omega, long, short = mf._numint.rsh_and_hybrid_coeff(mf.xc, spin=self.mol.spin) if isinstance(mf, scf.hf.KohnShamDFT) else (0, 1, 1)
+        if omega == 0:
+            scale, op = short, (1., 0., 0.)
+        elif short == 0:
+            scale, op = long, (0., 1., omega)
+        else:
+            scale, op = short, (1., (long-short)/short, omega)
+        for d, c, o in spins if scale else ():
+            out -= f*scale*grad.exchange(self._get_engine(op), lib.tag_array(d, mo_coeff=c, mo_occ=o), self.grids)
+        return out
 
     def get_jk(self, dm, hermi=1, vhfopt=None, with_j=True, with_k=True, direct_scf_tol=1e-13, omega=None):
         if with_k and (hermi != 1 or np.iscomplexobj(dm)):  # response densities
@@ -126,10 +141,8 @@ class _GridKSCF:
             if 'nuc_grad_method' in vars(c) and c.__module__ not in _PLAIN:
                 raise NotImplementedError(f'gradient of {c.__name__} with gridk; if it adds a solvent or point '
                                           'charges, call cosx() first and add them to its result')
-        g = super().nuc_grad_method()
-        g._pyscf_class = type(g)
-        mixin = _GridKROGradients if isinstance(self, scf.rohf.ROHF) else _GridKGradients
-        return lib.set_class(g, (mixin, type(g)))
+        from . import grad
+        return grad.make(self)
 
     Gradients = nuc_grad_method
 
@@ -149,24 +162,6 @@ class _GridKKS(_GridKSCF):
             return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
         with self.with_df.combined(omega, short, long):
             return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
-
-
-class _GridKGradients:
-    """PySCF's gradients. J and K derivatives are the only part that belongs to the integral code."""
-
-    _keys = {'_pyscf_class'}
-
-    def get_jk(self, *args, **kwargs):
-        # PySCF's get_jk looks up its parent from the class of the object, which never ends for a subclass
-        # such as the scanner that geometry optimisers use. Give it an object of its own class.
-        return lib.view(self, self._pyscf_class).get_jk(*args, **kwargs)
-
-
-class _GridKROGradients(_GridKGradients):
-    """PySCF's seminumerical gradients treat ROHF as UHF. These two methods are what ROHF needs."""
-
-    make_rdm1e = rohf_grad.make_rdm1e
-    _tag_rdm1 = rohf_grad._tag_rdm1
 
 
 def cosx(mf, level=1, auxbasis=None, tol=1e-9):

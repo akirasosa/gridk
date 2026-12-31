@@ -21,10 +21,10 @@ class Build(build_ext):
         cc, cxx = os.environ.get('CC', 'cc'), os.environ.get('CXX', 'c++')
         opt, jobs, objs = ['-O3', '-fPIC', '-Isrc', '-c'], [], []
         for isa, flags in ISA.items():
-            for src in ('kernels', 'kernels_j'):
+            for src in ('kernels', 'kernels_j', 'kernels_grad'):
                 objs.append(os.path.join(self.build_temp, f'{src}_{isa}.o'))
                 jobs.append([cc, *opt, '-ffast-math', *flags, f'-DISA={isa}', f'src/{src}.c', '-o', objs[-1]])
-        for src in ('driver', 'coulomb'):
+        for src in ('driver', 'coulomb', 'gradient'):
             objs.append(os.path.join(self.build_temp, src+'.o'))
             jobs.append([cxx, *opt, '-std=c++17', *(f'-DHAVE_{i}' for i in ISA), f'src/{src}.cc', '-o', objs[-1]])
         procs = [subprocess.Popen(j) for j in jobs]
@@ -33,6 +33,7 @@ class Build(build_ext):
         subprocess.check_call([cxx, '-shared', '-pthread', *objs, '-o', out])
 
 
-sources = [f'src/{s}' for s in ('kernels.c', 'kernels_j.c', 'driver.cc', 'coulomb.cc')]
-headers = [f'src/{s}' for s in ('gridk.h', 'isa.h', 'simd.h', 'boys_tables.h', 'kernels.inc', 'kernels_j.inc')]
+sources = [f'src/{s}' for s in ('kernels.c', 'kernels_j.c', 'kernels_grad.c', 'driver.cc', 'coulomb.cc', 'gradient.cc')]
+headers = [f'src/{s}' for s in ('gridk.h', 'isa.h', 'simd.h', 'boys_tables.h', 'boys_ops.h', 'pairs.h', 'coulomb.h', 'kernels.inc', 'kernels_j.inc',
+                                 'kernels_grad.inc', 'kernels_jgrad.inc')]
 setup(packages=['gridk'], ext_modules=[Extension('gridk._gridk', sources, depends=headers)], cmdclass={'build_ext': Build})
