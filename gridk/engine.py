@@ -1,4 +1,11 @@
-"""Seminumerical exchange K_mn = sum_g w_g X_m(g) sum_l A_nl(g) F_l(g), F = X D."""
+"""Seminumerical exchange.
+
+F = X P D,  G_n(g) = sum_l A_nl(g) F_l(g),  K = sym(P^T X^T w G)
+
+X holds the basis functions on the grid and A the analytic potential integrals. The overlap fit P
+corrects for the finite grid. It acts on both sides, so K is the derivative of the exchange energy
+sum_g w F^T A F with respect to D, which exact analytic forces need.
+"""
 import ctypes as ct
 import glob
 import os
@@ -112,7 +119,8 @@ class Engine:
         return np.ascontiguousarray(x[:, ix]), w, ix
 
     def _overlap_fit(self):
-        """S_grid^-1 S, which makes the numerical overlap exact (Izsak and Neese, 2011)."""
+        """P = (1 + S_grid^-1 S)/2. Used on both sides, it equals the overlap fit of Izsak and
+        Neese (2011) to first order."""
         n, nth = self.mol.nao, num_threads()
 
         def part(k):
@@ -123,7 +131,8 @@ class Engine:
             return s
         with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(nth) as ex:
             s = sum(ex.map(part, range(nth)))
-        return scipy.linalg.solve(s, self.mol.intor_symmetric('int1e_ovlp'), assume_a='sym')
+        p = scipy.linalg.solve(s, self.mol.intor_symmetric('int1e_ovlp'), assume_a='sym')
+        return (p+np.eye(n))*.5
 
     def get_k(self, dm):
         """K for one real symmetric density matrix."""
@@ -168,4 +177,6 @@ class Engine:
                         acc[k][ix] += wx @ G[b-b0:e-b0].transpose(0, 2, 1).reshape(-1, nc)
                 list(ex.map(after, range(nth)))
         k = lib.dot(sum(acc), np.ascontiguousarray(self.c2s))
+        if self.proj is not None:
+            k = lib.dot(np.ascontiguousarray(self.proj.T), k)
         return (k+k.T)*.5

@@ -15,11 +15,23 @@ class GridK(sgx.SGX):
     """PySCF's SGX object with J and K from gridk. J is integral-direct density fitting, as in PySCF."""
 
     _keys = {'tol'}
+    _pjs = None
 
     def __init__(self, mol, auxbasis=None):
         super().__init__(mol, auxbasis)
         self.tol = 1e-9        # largest contribution to K that may be dropped, per shell pair and block
         self._engines, self._mix, self._coulomb = {}, None, None
+
+    @property
+    def _pjs_data(self):
+        """Screening data and overlap fit of PySCF's own code, which its gradients expect to find."""
+        if self._pjs is None and self._opt is not None:
+            self._build_pjs(1e-13)
+        return self._pjs
+
+    @_pjs_data.setter
+    def _pjs_data(self, data):
+        self._pjs = data
 
     def build(self, level=None):
         self._engines, self._coulomb = {}, None
