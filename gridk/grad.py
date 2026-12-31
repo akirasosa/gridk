@@ -76,7 +76,7 @@ def exchange(eng, dm, grids):
                 x, w, ix = eng._ao(b, min(b+_GROUP, b1), deriv=1)
                 f = x[0] @ left[ix]
                 f = f if right is None else f @ right.T
-                big = np.abs(x).max(axis=(0, 2), initial=0)*np.abs(w)
+                big = np.abs(x.swapaxes(1, 2)).max(axis=(0, 1), initial=0)*np.abs(w)
                 for j in range(len(f)//BLK):
                     s = slice(j*BLK, (j+1)*BLK)
                     F[b-b0+j], wmax[b-b0+j] = f[s].T, big[s].max()
@@ -92,11 +92,11 @@ def exchange(eng, dm, grids):
                     g = G[s].transpose(0, 2, 1).reshape(-1, nc)
                     if acc:
                         acc[k][ix] += (x[0]*w[:, None]).T @ g
-                    h = g @ left[ix].T if right is None else (g @ right) @ left[ix].T
-                    d = x[1:]*(2*w[:, None]*h)
-                    fao[k][ix] -= d.sum(axis=1).T
+                    h = (left[ix] @ (g if right is None else g @ right).T).T  # points of a function together, as in x
+                    d = (x[1:]*(2*w[:, None]*h)).swapaxes(1, 2)  # component, function, point
+                    fao[k][ix] -= d.sum(axis=2).T
                     e[b:b+len(w)//BLK] = np.einsum('bcg,bcg->bg', F[s], G[s])
-                    gp[b:b+len(w)//BLK] = d.sum(axis=2).reshape(3, -1, BLK).transpose(1, 0, 2) - gR[s]*eng.w[b:b+len(w)//BLK, None]
+                    gp[b:b+len(w)//BLK] = d.sum(axis=1).reshape(3, -1, BLK).transpose(1, 0, 2) - gR[s]*eng.w[b:b+len(w)//BLK, None]
             list(ex.map(after, range(nth)))
         out = np.zeros((mol.natm, 3))
         if eng.fit:
@@ -110,11 +110,11 @@ def exchange(eng, dm, grids):
             def fit(k):
                 for b in range(k*_GROUP, eng.nblk, nth*_GROUP):
                     x, w, ix = eng._ao(b, min(b+_GROUP, eng.nblk), deriv=1)
-                    h, s = x[0] @ c[np.ix_(ix, ix)], slice(b, b+len(w)//BLK)
+                    h, s = (c[np.ix_(ix, ix)] @ x[0].T).T, slice(b, b+len(w)//BLK)
                     e[s] -= np.einsum('gi,gi->g', h, x[0]).reshape(-1, BLK)
-                    d = x[1:]*(2*w[:, None]*h)
-                    fao[k][ix] += d.sum(axis=1).T
-                    gp[s] -= d.sum(axis=2).reshape(3, -1, BLK).transpose(1, 0, 2)
+                    d = (x[1:]*(2*w[:, None]*h)).swapaxes(1, 2)
+                    fao[k][ix] += d.sum(axis=2).T
+                    gp[s] -= d.sum(axis=1).reshape(3, -1, BLK).transpose(1, 0, 2)
             list(ex.map(fit, range(nth)))
     np.add.at(out, sh_atom, fsh)
     np.add.at(out, ao_atom, sum(fao))

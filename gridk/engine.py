@@ -113,9 +113,11 @@ class Engine:
     def _ao(self, b0, b1, deriv=0):
         x = self.mol.eval_gto('GTOval_sph_deriv1' if deriv and not self.mol.cart else 'GTOval_cart_deriv1' if deriv else 'GTOval',
                               self.R[b0:b1].transpose(0, 2, 1).reshape(-1, 3))
-        w = self.w[b0:b1].ravel()
-        ix = np.flatnonzero((np.abs(x)*np.sqrt(np.abs(w))[:, None]).reshape(-1, x.shape[-1]).max(axis=0) > 1e-9)
-        return np.ascontiguousarray(x[..., ix]), w, ix
+        w, x = self.w[b0:b1].ravel(), x.swapaxes(-1, -2)  # PySCF stores the points of each function together
+        big = np.abs(x)
+        big *= np.sqrt(np.abs(w))
+        ix = np.flatnonzero(big.max(axis=-1).reshape(-1, self.mol.nao).max(axis=0) > 1e-9)
+        return x[..., ix, :].swapaxes(-1, -2), w, ix
 
     def _grid_overlap(self):
         n, nth = self.mol.nao, num_threads()
