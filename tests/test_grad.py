@@ -101,8 +101,9 @@ def test_total_energy(xc, kind):
 
 def test_no_silent_approximation():
     mol = gto.M(atom='O 0 0 .1; H .76 .1 .6; H -.7 .05 .68', basis='def2-svp', verbose=0)
-    with pytest.raises(NotImplementedError):  # its energy has no J and K
-        cosx(gto.M(atom='H 0 0 0; H 0 0 1', charge=1, spin=1, verbose=0).UHF()).nuc_grad_method()
+    for symmetry in (False, True):
+        with pytest.raises(NotImplementedError):  # its energy has no J and K
+            cosx(gto.M(atom='H 0 0 0; H 0 0 1', charge=1, spin=1, symmetry=symmetry, verbose=0).UHF()).nuc_grad_method()
     with pytest.raises(NotImplementedError):  # PySCF has J here, on another path
         cosx(gto.M(atom='O 0 0 0', basis='def2-svp', cart=True, verbose=0).HF(), level=0).run().nuc_grad_method().kernel()
     with pytest.raises(ValueError):
