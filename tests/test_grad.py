@@ -101,8 +101,18 @@ def test_no_silent_approximation():
     mol = gto.M(atom='O 0 0 .1; H .76 .1 .6; H -.7 .05 .68', basis='def2-svp', verbose=0)
     mf = cosx(mol.HF(), level=0).run()
     mf.with_df.fit = 'one-sided'
-    mf.with_df._engines = {}
     with pytest.raises(NotImplementedError):
         mf.nuc_grad_method().kernel()
     with pytest.raises(NotImplementedError):
         cosx(scf.ROHF(mol)).nuc_grad_method()
+    with pytest.raises(NotImplementedError):
+        cosx(mol.HF().PCM()).nuc_grad_method()
+
+
+def test_given_orbitals_are_used():
+    mol = gto.M(atom='O 0 0 .1; H .76 .1 .6; H -.7 .05 .68', basis='def2-svp', verbose=0)
+    mf = cosx(mol.HF(), level=0).run()
+    g, ref = mf.nuc_grad_method(), mf.nuc_grad_method().kernel()
+    args = mf.mo_energy, mf.mo_coeff, mf.mo_occ
+    mf.mo_coeff = np.linalg.qr(mf.mo_coeff)[0]
+    assert abs(g.kernel(*args)-ref).max() < 1e-9

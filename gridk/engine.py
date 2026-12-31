@@ -65,6 +65,11 @@ def _cart_shells(mol):
             np.concatenate(co), np.array(xyz)), t
 
 
+def _shell_atoms(mol):
+    """Atom of each shell of _cart_shells."""
+    return np.array([mol.bas_atom(i) for i in range(mol.nbas) for _ in range(mol.bas_nctr(i))])
+
+
 def _blocks(xyz):
     """Split points into compact groups of at most BLK."""
     out, todo = [], [np.arange(len(xyz))]
@@ -91,7 +96,6 @@ class Engine:
         if b and omega <= 0:
             raise ValueError('omega must be positive')
         self.mol, self.thr, self.npair, self.fit = mol, thr, 0, fit
-        self.shell_atoms = np.array([mol.bas_atom(i) for i in range(mol.nbas) for _ in range(mol.bas_nctr(i))])
         shells, self.c2s = _cart_shells(mol)
         self._h = _so.gridk_pairs(len(shells[0]), *map(_ptr, shells), a, b, omega, 1e-12)
         keep = weights != 0
@@ -104,6 +108,7 @@ class Engine:
             k = len(ix)
             self.R[i, :, :k], self.R[i, :, k:], self.w[i, :k] = coords[ix].T, coords[ix[:1]].T, weights[ix]
             self.owner[i, :k] = atoms[ix]
+        self._s = None  # numerical overlap, once computed
         self.proj = self._overlap_fit() if fit and proj is None else proj
 
     def __del__(self):
@@ -120,6 +125,8 @@ class Engine:
         return x[..., ix, :].swapaxes(-1, -2), w, ix
 
     def _grid_overlap(self):
+        if self._s is not None:
+            return self._s
         n, nth = self.mol.nao, num_threads()
 
         def part(k):
@@ -129,7 +136,8 @@ class Engine:
                 s[np.ix_(ix, ix)] += x.T @ (x*w[:, None])
             return s
         with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(nth) as ex:
-            return sum(ex.map(part, range(nth)))
+            self._s = sum(ex.map(part, range(nth)))
+        return self._s
 
     def _overlap_fit(self):
         """s^-1 S, which makes the numerical overlap s exact (Izsak and Neese, 2011). The two-sided form

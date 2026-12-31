@@ -58,6 +58,9 @@ range separation, and so do PySCF's interfaces to geometry optimizers.
   diffuse functions need the default: at 1e-7 the noise in the orbital gradient
   can stop the SCF from converging.
 
+`mf.with_df.fit` chooses how the numerical overlap is corrected: `'two-sided'`
+(the default, consistent with forces), `'one-sided'` or `None`.
+
 `gridk.num_threads(n)` or the variable `GRIDK_NUM_THREADS` sets the number of
 threads. By default it follows PySCF. The macOS wheels of PySCF have no OpenMP;
 gridk then uses all cores.
@@ -133,8 +136,10 @@ code has no Boys function, so it was given the one from gridk.
 - With Cartesian d and f functions, J falls back to PySCF.
 - For small molecules (up to about 20 atoms with def2-TZVPD), density fitting
   is faster if it fits in memory.
-- No forces for restricted open-shell methods, for Cartesian d and f functions, or
-  with `mf.with_df.fit = 'one-sided'`.
+- No forces for restricted open-shell or one-electron methods, for Cartesian d and
+  f functions, or with `mf.with_df.fit = 'one-sided'`.
+- For forces with a solvent model or point charges, call `cosx` first:
+  `cosx(mf).PCM()`, not `cosx(mf.PCM())`. The other order is refused.
 
 ## Tests
 

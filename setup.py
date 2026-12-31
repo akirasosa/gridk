@@ -35,5 +35,5 @@ class Build(build_ext):
 
 setup(name='gridk', version='0.1.0.dev0', packages=['gridk'], python_requires='>=3.9',
       description='Fast seminumerical exchange for PySCF on CPUs',
-      install_requires=['numpy', 'scipy', 'pyscf>=2.10', 'threadpoolctl'],
+      install_requires=['numpy', 'scipy', 'pyscf>=2.13', 'threadpoolctl'],
       ext_modules=[Extension('gridk._gridk', ['src/kernels.c', 'src/kernels_j.c', 'src/driver.cc', 'src/coulomb.cc', 'src/kernels_grad.c', 'src/gradient.cc'])], cmdclass={'build_ext': Build})
