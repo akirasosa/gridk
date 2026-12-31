@@ -44,7 +44,7 @@ def test_against_libcint(isa, op):
         dm = rng.normal(size=(mol.nao, mol.nao))
         dm += dm.T
         ref = reference(mol, xyz, w, dm, *op)
-        k = Engine(mol, xyz, w, *op, thr=0, fit=None).get_k(dm)
+        k = Engine(mol, xyz, w, *op, thr=0, fit_overlap=False).get_k(dm)
         assert abs(k-ref).max() < 1e-12*abs(ref).max()
 
 
@@ -55,7 +55,7 @@ def test_low_rank_density_gives_the_same_k():
     xyz, w = rng.normal(size=(300, 3)), rng.uniform(size=300)
     c, occ = rng.normal(size=(mol.nao, 5)), np.array([2., 0, 2, 1, .5])
     dm = (c*occ) @ c.T
-    e = Engine(mol, xyz, w, thr=0, fit=None)
+    e = Engine(mol, xyz, w, thr=0, fit_overlap=False)
     k = e.get_k(dm)
     assert abs(e.get_k(lib.tag_array(dm, mo_coeff=c, mo_occ=occ))-k).max() < 1e-12*abs(k).max()
 

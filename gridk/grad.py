@@ -6,29 +6,19 @@ with the terms from dw (Becke weights), from the basis functions and from the in
 grid points. The derivative of the overlap fit P = (1 + s^-1 S)/2, s = sum_g w X^T X, is included.
 """
 import ctypes as ct
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 
 import numpy as np
 import scipy.linalg
 from pyscf import lib, scf
 from pyscf.dft.gen_grid import becke_lko
-from pyscf.grad import rhf as rhf_grad, rks as rks_grad, uhf as uhf_grad, uks as uks_grad
-from threadpoolctl import threadpool_limits
+from pyscf.grad import rhf as rhf_grad, rks as rks_grad, rohf as rohf_grad, roks as roks_grad, uhf as uhf_grad, uks as uks_grad
 
-from .engine import _GROUP, BLK, _d, _i, _p, _ptr, _shell_atoms, _so, num_threads
+from .engine import _GROUP, BLK, _d, _i, _p, _ptr, _shell_atoms, _so, _workers, num_threads
 
 _so.gridk_grad_k.restype, _so.gridk_grad_k.argtypes = ct.c_long, [_p, _i, _i, _i] + [_p]*7 + [_d, _i]
 _so.gridk_grad_j.restype, _so.gridk_grad_j.argtypes = None, [_p, _i, _i, _i] + [_p]*4 + [_d, _i]
 _so.gridk_weight_grad.restype, _so.gridk_weight_grad.argtypes = None, [_i, _p, _p, ct.c_long] + [_p]*5 + [_i]
 _CHUNK = 64  # blocks held in memory at once; four arrays per basis function instead of one
-
-
-@contextmanager
-def _workers(n):
-    """n Python threads, with one thread each in PySCF and BLAS."""
-    with lib.with_omp_threads(1), threadpool_limits(1, 'blas'), ThreadPoolExecutor(n) as ex:
-        yield ex
 
 
 def _by_atom(atoms, x, natm):
@@ -56,8 +46,6 @@ def weight_response(grids, coords, weights, atoms, e):
 
 def exchange(eng, dm, grids):
     """Derivative of Tr(K[dm] dm) for each atom, at fixed dm. The engine needs the atom of each grid point."""
-    if eng.fit == 'one-sided':
-        raise NotImplementedError("forces need the energy to be variational: use overlap fit 'two-sided' or none")
     use = eng.w.ravel() != 0
     atoms = eng.owner.ravel()[use]
     if atoms.min(initial=0) < 0:
@@ -71,7 +59,7 @@ def exchange(eng, dm, grids):
     fsh = np.zeros((len(sh_atom), 3))
     e, gp = np.zeros((eng.nblk, BLK)), np.zeros((eng.nblk, 3, BLK))      # energy per weight, derivative for each point
     fao = [np.zeros((n, 3)) for _ in range(nth)]
-    acc = [np.zeros((n, nc)) for _ in range(nth)] if eng.fit else None
+    acc = [np.zeros((n, nc)) for _ in range(nth)] if eng.proj is not None else None
     m = min(_CHUNK, eng.nblk)
     buf_f, buf_g, buf_r, buf_w = np.empty((m, nc, BLK)), np.empty((m, nc, BLK)), np.empty((m, 3, BLK)), np.empty(m)
     f1 = np.empty_like(fsh)
@@ -107,7 +95,7 @@ def exchange(eng, dm, grids):
                     gp[b:b+len(w)//BLK] = d.sum(axis=1).reshape(3, -1, BLK).transpose(1, 0, 2) - gR[s]*eng.w[b:b+len(w)//BLK, None]
             list(ex.map(after, range(nth)))
     out = np.zeros((mol.natm, 3))
-    if eng.fit:
+    if eng.proj is not None:
         y = lib.dot(sum(acc), np.ascontiguousarray(eng.c2s))
         c = scipy.linalg.solve(eng._grid_overlap(), lib.dot(y, np.ascontiguousarray(dm)), assume_a='sym')
         ds = np.einsum('xij,ij->ix', mol.intor('int1e_ipovlp', comp=3), c+c.T)
@@ -178,12 +166,13 @@ class _GridKGradients:
 
 
 def make(mf):
-    """Gradient object for a mean-field object from cosx. Refuses what it would otherwise get wrong."""
-    if isinstance(mf, (scf.rohf.ROHF, scf.uhf.HF1e)):
-        raise NotImplementedError('forces of restricted open-shell and one-electron methods')
-    order = [c.__name__ for c in type(mf).__mro__]
-    if getattr(mf, 'with_solvent', None) is not None or 'QMMM' in order[order.index('_GridKSCF'):]:
-        raise NotImplementedError('call cosx first and add the solvent or the point charges to its result')
-    ks, unrestricted = isinstance(mf, scf.hf.KohnShamDFT), isinstance(mf, scf.uhf.UHF)
-    mod = (uks_grad if unrestricted else rks_grad) if ks else (uhf_grad if unrestricted else rhf_grad)
+    if isinstance(mf, (scf.uhf.HF1e, scf.rohf.HF1e)):
+        raise NotImplementedError('forces of one-electron methods, whose energy has no J and K')
+    ks = isinstance(mf, scf.hf.KohnShamDFT)
+    if isinstance(mf, scf.rohf.ROHF):  # before RHF, its base class
+        mod = roks_grad if ks else rohf_grad
+    elif isinstance(mf, scf.uhf.UHF):
+        mod = uks_grad if ks else uhf_grad
+    else:
+        mod = rks_grad if ks else rhf_grad
     return lib.set_class(mod.Gradients(mf), (_GridKGradients, mod.Gradients))

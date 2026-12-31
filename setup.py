@@ -33,7 +33,7 @@ class Build(build_ext):
         subprocess.check_call([cxx, '-shared', '-pthread', *objs, '-o', out])
 
 
-setup(name='gridk', version='0.1.0.dev0', packages=['gridk'], python_requires='>=3.9',
-      description='Fast seminumerical exchange for PySCF on CPUs',
-      install_requires=['numpy', 'scipy', 'pyscf>=2.13', 'threadpoolctl'],
-      ext_modules=[Extension('gridk._gridk', ['src/kernels.c', 'src/kernels_j.c', 'src/driver.cc', 'src/coulomb.cc', 'src/kernels_grad.c', 'src/gradient.cc'])], cmdclass={'build_ext': Build})
+sources = [f'src/{s}' for s in ('kernels.c', 'kernels_j.c', 'kernels_grad.c', 'driver.cc', 'coulomb.cc', 'gradient.cc')]
+headers = [f'src/{s}' for s in ('gridk.h', 'isa.h', 'simd.h', 'boys_tables.h', 'boys_ops.h', 'pairs.h', 'coulomb.h', 'kernels.inc', 'kernels_j.inc',
+                                 'kernels_grad.inc', 'kernels_jgrad.inc')]
+setup(packages=['gridk'], ext_modules=[Extension('gridk._gridk', sources, depends=headers)], cmdclass={'build_ext': Build})

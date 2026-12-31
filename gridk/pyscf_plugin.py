@@ -3,9 +3,11 @@ from contextlib import contextmanager
 
 import numpy as np
 from pyscf import lib, scf
+from pyscf.scf import dhf, ghf
 from pyscf.df.addons import make_auxmol
 from pyscf.lib import logger
 from pyscf.sgx import sgx
+from pyscf.soscf.newton_ah import _CIAH_SOSCF
 
 from .coulomb import LAUX, Coulomb
 from .engine import Engine
@@ -20,17 +22,6 @@ class GridK(sgx.SGX):
         super().__init__(mol, auxbasis)
         self.tol = 1e-9        # largest contribution to K that may be dropped, per shell pair and block
         self._engines, self._mix, self._coulomb = {}, None, None
-
-    @property
-    def fit(self):
-        """Overlap fit: 'two-sided', 'one-sided' or None. Forces exist for the first and last."""
-        return None if not self.fit_ovlp else 'two-sided' if self._symm_ovlp_fit else 'one-sided'
-
-    @fit.setter
-    def fit(self, x):
-        if x not in ('two-sided', 'one-sided', None):
-            raise ValueError(f'unknown overlap fit {x}')
-        self.fit_ovlp, self._symm_ovlp_fit = x is not None, x == 'two-sided'
 
     def build(self, level=None):
         self._engines, self._coulomb = {}, None
@@ -72,13 +63,11 @@ class GridK(sgx.SGX):
         return self._get_engine(op)
 
     def _get_engine(self, op):
-        if any(e.fit != self.fit for e in self._engines.values()):
-            self._engines = {}
         if op not in self._engines:
             if self.grids is None:
                 self.build()
             proj = next((e.proj for e in self._engines.values()), None)
-            self._engines[op] = Engine(self.mol, self.grids.coords, self.grids.weights, *op, fit=self.fit, proj=proj,
+            self._engines[op] = Engine(self.mol, self.grids.coords, self.grids.weights, *op, fit_overlap=self.fit_ovlp, proj=proj,
                                        atoms=self.grids.atm_idx)
         self._engines[op].thr = self.tol
         return self._engines[op]
@@ -89,6 +78,8 @@ class GridK(sgx.SGX):
         if self.mol.omega or not self._can_fit():
             raise NotImplementedError('forces with this fitting basis or a range-separated Coulomb term')
         coef, occ, dm = getattr(dm, 'mo_coeff', None), getattr(dm, 'mo_occ', None), np.asarray(dm)
+        if coef is not None and np.ndim(coef) != dm.ndim:
+            coef = None
         if dm.ndim == 2:
             spins, f = [(dm, coef, occ)], .25
         else:
@@ -135,24 +126,39 @@ class GridK(sgx.SGX):
         return vj, vk
 
 
+# modules whose SCF classes have no terms of their own in the gradient
+_PLAIN = {'pyscf.'+m for m in ('scf.hf', 'scf.uhf', 'scf.rohf', 'dft.rks', 'dft.uks', 'dft.roks',
+                               'dft.rks_symm', 'dft.uks_symm', 'df.df_jk')}
+
+
 class _GridKSCF:
     __name_mixin__ = 'GridK'
 
     def nuc_grad_method(self):
+        # PySCF replaces the gradient of the object that was converted, so refuse if that one was special
+        mro = type(self).__mro__
+        for c in mro[mro.index(sgx._SGXHF)+1:]:
+            if 'nuc_grad_method' in vars(c) and c.__module__ not in _PLAIN:
+                raise NotImplementedError(f'gradient of {c.__name__} with gridk; if it adds a solvent or point '
+                                          'charges, call cosx() first and add them to its result')
         from . import grad
         return grad.make(self)
 
     Gradients = nuc_grad_method
 
+    def undo_sgx(self):
+        return lib.view(self, lib.drop_class(self.__class__, _GridKSCF)).undo_sgx()
 
-class _GridKKS:
+    def newton(self):
+        raise NotImplementedError('second-order SCF with gridk')
+
+
+class _GridKKS(_GridKSCF):
     """Range-separated functionals: one pass for the short- and long-range exchange."""
-
-    __name_mixin__ = 'RSH'
 
     def get_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
         omega, long, short = self._numint.rsh_and_hybrid_coeff(self.xc, spin=self.mol.spin)
-        if omega == 0 or long == 0 or short == 0 or long == short or hermi != 1:
+        if long == short or long == 0 or short == 0 or hermi != 1:
             return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
         with self.with_df.combined(omega, short, long):
             return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
@@ -165,6 +171,8 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9):
     """
     if not isinstance(mf, scf.hf.SCF):
         raise TypeError('an SCF object is needed')
+    if isinstance(mf, (ghf.GHF, dhf.DHF, _CIAH_SOSCF)):
+        raise NotImplementedError('gridk supports restricted and unrestricted SCF without newton()')
     mf = sgx.sgx_fit(mf, auxbasis=auxbasis, pjs=True)
     old = mf.with_df
     df = GridK(old.mol, old._auxbasis)
@@ -174,7 +182,7 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9):
     mf.with_df = df
     # Full builds: with increments, the dropped terms of successive steps add up and slow convergence.
     mf.rebuild_nsteps = 1
-    mf = lib.set_class(mf, (_GridKSCF, mf.__class__))
-    if isinstance(mf, scf.hf.KohnShamDFT):
-        mf = lib.set_class(mf, (_GridKKS, mf.__class__))
-    return mf
+    if isinstance(mf, _GridKSCF):
+        return mf
+    mixin = _GridKKS if isinstance(mf, scf.hf.KohnShamDFT) else _GridKSCF
+    return lib.set_class(mf, (mixin, mf.__class__))
