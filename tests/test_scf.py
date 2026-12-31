@@ -80,3 +80,21 @@ def test_response_densities_use_the_same_coulomb_matrix():
 def test_cartesian_basis():
     mol = gto.M(atom=XYZ, basis='def2-svp', cart=True, verbose=0)
     assert abs(cosx(mol.HF(), level=0).kernel()-pyscf_sgx(mol.HF(), 0).kernel()) < 1e-8
+
+
+def test_wrapping_twice_and_unwrapping():
+    mol = gto.M(atom='H 0 0 0; F 0 0 .9', basis='def2-svp', verbose=0)
+    mf = cosx(mol.KS(xc='wB97X'), level=0)
+    e = mf.kernel()
+    plain = mf.undo_sgx()
+    assert type(plain) is type(mol.KS())
+    for again in (cosx(mf, level=0), cosx(plain, level=0)):
+        e2, g = again.nuc_grad_method().as_scanner()(mol)
+        assert abs(e2-e) < 1e-8
+
+
+@pytest.mark.parametrize('wrap', [lambda mf: mf.newton(), lambda mf: mf.PCM(), lambda mf: mf.to_ghf()])
+def test_unsupported_objects_are_refused(wrap):
+    mol = gto.M(atom='H 0 0 0; F 0 0 .9', basis='def2-svp', verbose=0)
+    with pytest.raises(NotImplementedError):
+        cosx(wrap(mol.HF()))

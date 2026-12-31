@@ -105,6 +105,7 @@ for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP, HSE06 and LC-ωPBE.
   to PySCF.
 - Angular momentum up to g in the orbital basis and h in the fitting basis.
 - No second-order SCF (`newton()`) and no generalised Hartree-Fock.
+- For a solvent model or point charges, call `cosx` first: `cosx(mf).PCM()`.
 - With Cartesian d and f functions, J falls back to PySCF.
 - Up to about 20 atoms, plain density fitting (`mf.density_fit()`) is faster if
   its integrals fit in memory.

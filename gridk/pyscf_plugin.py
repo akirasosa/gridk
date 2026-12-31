@@ -6,7 +6,9 @@ from pyscf import lib, scf
 from pyscf.scf import dhf, ghf
 from pyscf.df.addons import make_auxmol
 from pyscf.lib import logger
+from pyscf.qmmm.itrf import QMMM
 from pyscf.sgx import sgx
+from pyscf.solvent._attach_solvent import _Solvation
 from pyscf.soscf.newton_ah import _CIAH_SOSCF
 
 from .coulomb import LAUX, Coulomb
@@ -120,6 +122,9 @@ class _GridKSCF:
 
     Gradients = nuc_grad_method
 
+    def undo_sgx(self):
+        return lib.view(self, lib.drop_class(self.__class__, _GridKSCF)).undo_sgx()
+
     def newton(self):
         raise NotImplementedError('second-order SCF with gridk')
 
@@ -155,6 +160,8 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9):
         raise TypeError('an SCF object is needed')
     if isinstance(mf, (ghf.GHF, dhf.DHF, _CIAH_SOSCF)):
         raise NotImplementedError('gridk supports restricted and unrestricted SCF without newton()')
+    if isinstance(mf, (_Solvation, QMMM)):  # PySCF would leave the environment out of the gradient
+        raise NotImplementedError('call cosx() first and add the solvent or the point charges to its result')
     mf = sgx.sgx_fit(mf, auxbasis=auxbasis, pjs=True)
     old = mf.with_df
     df = GridK(old.mol, old._auxbasis)
