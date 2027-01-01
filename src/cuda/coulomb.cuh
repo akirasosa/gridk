@@ -161,7 +161,7 @@ template <int LA, int LB, class T> void attract(const JContext &c, int k, const 
     else each(Density<LA + LB, A, T>{list, c.prim[k], H, c.aux[A], n, c.na[A], d[A]}, (long long)((n + RUN - 1) / RUN) * ((c.na[A] + BLK - 1) / BLK * BLK));
   };
   one(std::integral_constant<int, 0>()); one(std::integral_constant<int, 1>()); one(std::integral_constant<int, 2>());
-  one(std::integral_constant<int, 3>()); one(std::integral_constant<int, 4>());
+  one(std::integral_constant<int, 3>()); one(std::integral_constant<int, 4>()); one(std::integral_constant<int, 5>());
 }
 // Primitives with a bound of at least split or too large for float, then those of at least thr.
 int *sorted(const double *bound, const char *large, double scale, int n, double thr, double split, int &nd, int &ns) {
@@ -200,7 +200,7 @@ template <int LA, int LB> void j_force(const JContext &c, const double *D, doubl
       if (c.na[A] && n) each(Density<L, A + 1, T>{list, c.prim[k], H, c.aux[A], n, c.na[A], d[A]}, (long long)((n + RUN - 1) / RUN) * ((c.na[A] + BLK - 1) / BLK * BLK));
     };
     one(std::integral_constant<int, 0>()); one(std::integral_constant<int, 1>()); one(std::integral_constant<int, 2>());
-    one(std::integral_constant<int, 3>()); one(std::integral_constant<int, 4>());
+    one(std::integral_constant<int, 3>()); one(std::integral_constant<int, 4>()); one(std::integral_constant<int, 5>());
   };
   pass(0., list, nd); pass(0.f, list + nd, ns); finish(); drop(H);
   double *V = take<double>(size_t(n) * nherm(L + 1)); clear(V, size_t(n) * nherm(L + 1));
@@ -299,6 +299,12 @@ void gpu_j_force(void *h, const double *D, const double *cin, int nsh, int nax, 
       f[0] -= a * u[r * (r + 1) / 2 + z]; f[1] -= a * u[(r + 1) * (r + 2) / 2 + z]; f[2] -= a * u[(r + 1) * (r + 2) / 2 + z + 1];
     }
   }
+}
+// Most device memory that a call needs besides its arguments.
+long long gpu_j_bytes(void *h) {
+  const JContext &c = *static_cast<JContext *>(h); long long m = 0;
+  for (int la = 0, k = 0; la <= LMAX; la++) for (int lb = 0; lb <= la; lb++, k++) m = std::max(m, (long long)c.nprim[k] * (nherm(la + lb + 1) * 8 + 12));
+  return m;
 }
 void gpu_j_destroy(void *h) {
   auto *c = static_cast<JContext *>(h);

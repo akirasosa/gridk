@@ -22,11 +22,12 @@
 #define DEV inline
 #define BOTH
 #endif
-#include "../src/pairs.h"
+#include "pairs.h"
 #undef LMAX
 #define LMAX 3
-#define JAUX 4  // highest degree of a fitting function
-#include "../src/boys_tables.h"
+#define JAUX 5  // highest degree of a fitting function
+#undef __AVX512F__  // the tables have another layout for AVX-512
+#include "boys_tables.h"
 
 namespace {
 constexpr int NT = 144;       // intervals of 1/4 below t = 36
@@ -305,6 +306,17 @@ void shorten(const double *c, float *o) {
 
 extern "C" {
 int gpu_failed() { return failed; }
+// Tables of the Boys functions, for both kinds of integrals.
+void gpu_init() {
+  constexpr int NL = 2 * LMAX + JAUX + 2;  // the forces of J need one more
+  std::vector<double> bd(NL * NT * 8); std::vector<float> bf(NL * NT * 5);
+  for (int L = 0; L < NL; L++) for (int i = 0; i < NT; i++) { memcpy(&bd[(L * NT + i) * 8], boysrow[L][i], 64); shorten(boysrow[L][i], &bf[(L * NT + i) * 5]); }
+#ifdef __CUDACC__
+  tables<<<1, 1>>>(up(bf.data(), bf.size()), up(bd.data(), bd.size()), up(expgrid, NT)); finish();
+#else
+  host_f = bf; host_d = bd;
+#endif
+}
 // pairs: the handle of gridk.Engine. l, loc: momentum and Cartesian offset of each shell.
 void *gpu_create(void *pairs, int nsh, const int *l, const int *loc, int nc) {
   const Pairs &S = *static_cast<Pairs *>(pairs); auto *c = new Context; c->nsh = nsh; c->nc = nc; c->omega = float(S.omega); c->sr = S.sr;
@@ -315,14 +327,6 @@ void *gpu_create(void *pairs, int nsh, const int *l, const int *loc, int nc) {
   auto d = convert<double>(S); auto f = convert<float>(S);
   c->pd = up(d.data(), d.size()); c->pf = up(f.data(), f.size()); c->oloc = up(loc, nsh); c->nf = up(nf.data(), nsh);
   for (int k = 0; k <= LMAX; k++) { c->n[k] = int(ls[k].size()); c->loc[k] = up(lo[k].data(), lo[k].size()); c->sh[k] = up(ls[k].data(), ls[k].size()); }
-  constexpr int NL = 2 * LMAX + JAUX + 2;  // the forces of J need one more
-  std::vector<double> bd(NL * NT * 8); std::vector<float> bf(NL * NT * 5);
-  for (int L = 0; L < NL; L++) for (int i = 0; i < NT; i++) { memcpy(&bd[(L * NT + i) * 8], boysrow[L][i], 64); shorten(boysrow[L][i], &bf[(L * NT + i) * 5]); }
-#ifdef __CUDACC__
-  tables<<<1, 1>>>(up(bf.data(), bf.size()), up(bd.data(), bd.size()), up(expgrid, NT)); finish();
-#else
-  host_f = bf; host_d = bd;
-#endif
   return c;
 }
 void gpu_destroy(void *h) {

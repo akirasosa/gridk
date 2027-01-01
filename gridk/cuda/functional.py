@@ -49,14 +49,20 @@ def wb97x(rho):
     return out, v
 
 
-if __name__ == '__main__':
-    import numpy as np
-    from pyscf.dft import numint
-    g = np.random.default_rng(0)
-    r = np.exp(g.uniform(-18, 6, 4000))
-    d = g.normal(size=(3, 4000))*r**(4/3)*np.exp(g.uniform(-4, 2, 4000))
-    x = np.vstack([r, d])
-    e0, v0 = numint.NumInt().eval_xc_eff('wb97x', x, deriv=1)[:2]
-    e, v = wb97x(torch.as_tensor(x))
-    ok = r > 1e-7
-    print('largest relative error of the energy', (abs(e.numpy()/r/e0-1))[ok].max(), 'of the potential', (abs(v.numpy()-v0)/abs(v0).max(0))[:, ok].max())
+class Functional:
+    """A functional of libxc. components: 1 for the density, 4 with its gradient, 5 with the kinetic energy density."""
+
+    def __init__(self, ni, xc, unrestricted):
+        self.ni, self.xc, self.spin = ni, xc, int(unrestricted)
+        self.components = {'HF': 0, 'LDA': 1, 'GGA': 4, 'MGGA': 5}[ni._xc_type(xc)]
+        self.on_device = not unrestricted and xc.lower().replace('-', '').replace('_', '') in ('wb97x', 'hybggaxcwb97x') and ni.omega is None
+
+    def __call__(self, rho):
+        """Energy per volume [point] and potential, shaped as rho: [spin][component][point], one spin for closed shells."""
+        if self.on_device:
+            e, v = wb97x(rho[0])
+            return e, v[None]
+        r = rho.cpu().numpy()
+        e, v = self.ni.eval_xc_eff(self.xc, r if self.spin else r[0], deriv=1, spin=self.spin)[:2]
+        v = torch.as_tensor(v, device=rho.device)
+        return torch.as_tensor(e, device=rho.device).ravel()*rho[:, 0].sum(0), v.reshape(rho.shape)
