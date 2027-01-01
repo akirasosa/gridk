@@ -5,7 +5,6 @@ precision. Basis functions and their derivatives are computed for a few blocks o
 """
 import numpy as np
 import torch
-from pyscf.grad.rhf import grad_nuc
 
 from .. import grad
 from ..engine import BLK, _shell_atoms
@@ -137,12 +136,12 @@ def functional(xc, cs, factor, ao_atom, natm, clock, T):
 
 
 def gradient(dev, cs, fs, log=print):
-    """Derivative of the energy for each atom, from a Device, the occupied orbitals of each spin and their Fock matrices."""
+    """Derivative of the energy without the repulsion of the nuclei for each atom, from a Device, the occupied orbitals of each spin and their Fock matrices."""
     mol, clock = dev.mol, Clock(dev.dev)
     ao_atom = np.repeat(np.arange(mol.natm), np.diff(mol.aoslice_by_atom()[:, 2:])[:, 0])
     dm = dev.factor*sum(c @ c.T for c in cs)
     w = dev.factor*sum(c @ (c.T @ f @ c) @ c.T for c, f in zip(cs, fs))
-    out = grad_nuc(mol)+electrostatic(dev.coulomb, dm, J_SPLIT*dev.tight, clock)
+    out = electrostatic(dev.coulomb, dm, J_SPLIT*dev.tight, clock)
     for c in cs if dev.exchange else ():
         k, (u, v) = exchange(dev.exchange, c, dev.k_grids, ao_atom, K_SPLIT*dev.tight, clock)
         scale = dev.scale*dev.factor/8

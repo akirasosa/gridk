@@ -74,6 +74,14 @@ def test_weights_of_the_grid(scheme):
         assert abs(grids.build().weights-ref).max() < 1e-11*abs(ref).max()
 
 
+def test_dispersion():
+    """Energy and forces include it, as with PySCF."""
+    pytest.importorskip('pyscf.dispersion')
+    ref, mf = pair('b3lyp-d3bj')
+    assert abs(mf.kernel()-ref.kernel()) < 1e-7
+    assert abs(mf.nuc_grad_method().kernel()-ref.nuc_grad_method().kernel()).max() < 2e-6
+
+
 def test_scanner_follows_the_geometry():
     _, mf = pair('pbe')
     scan = mf.nuc_grad_method().as_scanner()
@@ -88,5 +96,9 @@ def test_refuses_what_it_cannot_do():
     mol = gto.M(atom='He', basis='def2-svp', verbose=0)
     with pytest.raises(NotImplementedError):
         cosx(mol.ROHF())
+    mf = mol.HF()
+    mf.get_hcore = lambda *args: np.eye(mol.nao)
+    with pytest.raises(NotImplementedError):
+        cosx(mf)
     with pytest.raises(NotImplementedError):
         cosx(mol.KS(xc='wb97m-v'), device='cpu').kernel()

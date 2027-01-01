@@ -49,6 +49,36 @@ for xyz in geometries:                      # in Angstrom
 
 The forces of J and K are fast, see below.
 
+## On an NVIDIA GPU
+
+```python
+from gridk.cuda import cosx
+
+mf = cosx(mol.KS(xc='wb97x'))
+energy = mf.kernel()
+gradient = mf.nuc_grad_method().kernel()
+```
+
+The whole SCF and the forces then run on one GPU. Most of the work is in single
+precision, so cards that are slow in double precision are useful too.
+
+TABLE
+
+- It needs PyTorch (`pip install 'gridk[cuda]'`) and `nvcc` from the CUDA
+  toolkit. The kernels are compiled on first use, which takes one to two minutes,
+  and kept in `~/.cache/gridk`. `NVCC` and `GRIDK_CACHE` change the two paths.
+- RHF, UHF, RKS and UKS with basis functions up to f. All functionals of PySCF
+  without non-local correlation work. Closed shells with ωB97X are fastest,
+  because the others are evaluated by libxc on the CPU.
+- Memory grows with the square of the basis size. Tables of basis functions are
+  kept while there is room and computed again otherwise. `gpu_memory=12` sets a
+  limit in GiB.
+- `level`, `auxbasis` and `tol` are the same as below. With `conv_tol` below 1e-7
+  the last steps use more double precision, and below 1e-9 nothing else.
+- Dispersion corrections work as in PySCF. Solvents, smearing, level shifts and
+  other changes of the SCF are refused. Callbacks are not called.
+- With `grid_response = True` the forces are computed on the CPU.
+
 ## Install
 
     uv add gridk        # or: pip install gridk
