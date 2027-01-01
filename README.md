@@ -74,7 +74,7 @@ TABLE
   kept while there is room and computed again otherwise. `gpu_memory=12` sets a
   limit in GiB.
 - `level`, `auxbasis` and `tol` are the same as below. With `conv_tol` below 1e-7
-  the last steps use more double precision, and below 1e-9 nothing else.
+  the last steps use more double precision.
 - Dispersion corrections work as in PySCF. Solvents, smearing, level shifts and
   other changes of the SCF are refused. Callbacks are not called.
 - With `grid_response = True` the forces are computed on the CPU.

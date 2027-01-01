@@ -376,8 +376,6 @@ class Device:
         for it in range(1, cycles+2):
             if conv < 1e-7 and g is not None and g < 1e-3 and not exact:  # a tolerance that is below the errors of single precision
                 exact, j, last_d = True, 0, 0
-                if conv < 1e-9:
-                    k_split = j_split = 0.
             d = self.factor*sum(c @ c.T for c in cs)
             j = j+self.coulomb(d-last_d, j_split, clock)
             last_d = d

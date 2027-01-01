@@ -29,7 +29,7 @@ def _library(tmp_path_factory):
 
 def pair(xc, spin=0, basis='def2-svp', atom=XYZ, conv=1e-11):
     """The same calculation on the CPU and with the code for the GPU."""
-    mol = gto.M(atom=atom, basis=basis, charge=spin, spin=spin, verbose=0)
+    mol = gto.M(atom=atom, basis=basis, ecp=basis if 'I' in atom else {}, charge=spin, spin=spin, verbose=0)
     for make, options in ((gridk.cosx, {}), (cosx, {'device': 'cpu'})):
         mf = mol.HF() if xc == 'hf' else mol.KS(xc=xc)
         if xc != 'hf':
@@ -63,6 +63,15 @@ def test_little_memory(monkeypatch):
     assert abs(mf.kernel()-e) < 1e-7
     assert mf._gpu.store == 'cpu' and not any(mf._gpu.exchange.tables.kept) and mf._gpu.exchange.chunk < mf._gpu.exchange.eng.nblk
     assert abs(mf.nuc_grad_method().kernel()-g).max() < 2e-6
+
+
+def test_orbitals_from_single_precision(monkeypatch):
+    """They are as good as those from double precision."""
+    monkeypatch.setattr(scf.Orbitals, 'small', 0)
+    a, b = torch.as_tensor(np.random.default_rng(0).normal(size=(2, 40, 40)))
+    o, f = scf.Orbitals(a @ a.T+torch.eye(40)), (b+b.T)*20
+    c, ref = o.lowest(f, 7), o.all(f)[1][:, :7]
+    assert abs(c @ c.T-ref @ ref.T).max() < 1e-10
 
 
 @pytest.mark.parametrize('scheme', [original_becke, becke_lko])
