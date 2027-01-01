@@ -9,10 +9,12 @@ the same code runs without a GPU, to check values.
 """
 import ctypes as ct
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
 
+from pyscf.df.addons import make_auxmol
 from pyscf.gto.mole import cart2sph
 
 from functional import wb97x
@@ -48,7 +50,7 @@ class Basis:
             # distance beyond which a shell is below 1e-10
             far = np.linspace(0, 40, 801)
             reach = [far[np.flatnonzero((abs(ci)[:, None]*np.exp(-ei[:, None]*far**2)).sum(0)*np.maximum(far, 1)**l > 1e-10)[-1]] for ei, ci in zip(e, c)]
-            self.parts.append((l, to(np.array(r)), to(pad(e, 1.)), to(pad(c, 0.)*norm), np.array(at), np.array(reach), np.array(r), powers, to(t)))
+            self.parts.append((l, to(np.array(r)), to(pad(e, 1.)), to(pad(c, 0.)*norm), np.array(at), np.array(reach), np.array(r), to(powers), to(t)))
 
     def __call__(self, pts, deriv=False):
         """[component][point, function] and the functions that reach these points."""
@@ -61,26 +63,25 @@ class Basis:
             d = pts[:, None]-r[k]
             g = torch.exp(-e[k]*(d*d).sum(-1)[..., None])*c[k]
             rad, rad1 = g.sum(-1), (g*(-2*e[k])).sum(-1) if deriv else None
-            pw = [torch.ones_like(d), d]
+            pw = [torch.zeros_like(d), torch.ones_like(d)]  # from the power -1, whose factor is zero
             for _ in range(l):
                 pw.append(pw[-1]*d)
-            x = []
-            for p in powers:
-                f = [pw[p[i]][..., i] for i in range(3)]
-                mono = f[0]*f[1]*f[2]
-                x.append([mono*rad])
-                for i in range(3) if deriv else ():
-                    v = mono*d[..., i]*rad1
-                    if p[i]:
-                        v = v+p[i]*pw[p[i]-1][..., i]*f[(i+1) % 3]*f[(i+2) % 3]*rad
-                    x[-1].append(v)
-            x = torch.stack([torch.stack(a, -1) for a in zip(*x)])  # component, point, shell, Cartesian
+            pw = torch.stack(pw, 2)                         # point, shell, power, direction
+            f = [pw[..., powers[:, i]+1, i] for i in range(3)]
+            mono = f[0]*f[1]*f[2]
+            x = [mono*rad[..., None]]
+            for i in range(3) if deriv else ():
+                low = pw[..., powers[:, i], i]*powers[:, i]
+                x.append(mono*(d[..., i]*rad1)[..., None]+low*f[(i+1) % 3]*f[(i+2) % 3]*rad[..., None])
+            x = torch.stack(x)                              # component, point, shell, Cartesian
             out.append((x @ t).reshape(len(x), len(pts), -1)), ix.append((at[s][:, None]+np.arange(2*l+1)).ravel())
         return torch.cat(out, -1), np.concatenate(ix)
 
 
 class Exchange:
     """K on a grid, as gridk.Engine.get_k, for one set of occupied orbitals."""
+
+    products = F32  # for those whose both sides are as long as the basis
 
     def __init__(self, eng, basis, lib, s, group=8):
         self.eng, self.lib, self.dev, self.h = eng, lib, basis.dev, lib.handle(eng)
@@ -103,11 +104,12 @@ class Exchange:
 
     def __call__(self, c, s, split, clock):
         """K for the density matrix 2 c c^T. s is the overlap if c is orthonormal, otherwise None."""
+        T = self.products
         left, right, psi = self.proj @ c, self.c2s @ c, []
         for b, e, x, w, ix, _ in self.parts:
             f = x @ left[ix]
             psi.append(f)
-            self.F[b:e] = 2*(right @ f.T).reshape(self.nc, e-b, BLK).transpose(0, 1)
+            self.F[b:e] = 2*(right.to(T) @ f.to(T).T).reshape(self.nc, e-b, BLK).transpose(0, 1)
         self.G.zero_()
         clock('K products')
         self.lib.split = split
@@ -119,8 +121,8 @@ class Exchange:
             g = self.G[b:e].transpose(0, 1).reshape(self.nc, -1)
             a[ix] += (xw.T @ g.to(F32).T).to(F64)
             wf = f*w[:, None]
-            a1[ix] += x.T @ ((g.T @ right)*w[:, None])
-            a2 += g @ wf
+            a1[ix] += x.T @ ((g.to(T).T @ right.to(T)).to(F64)*w[:, None])
+            a2 += (g.to(T) @ wf.to(T)).to(F64)
         k = self.proj.T @ (a @ self.c2s)
         k = (k+k.T)/2
         if s is not None:
@@ -141,36 +143,34 @@ class Functional:
     """Exchange-correlation energy and matrix of wB97X."""
 
     def __init__(self, grids, basis, group=4):
-        self.dev, self.parts = basis.dev, []
+        self.dev, self.parts, order = basis.dev, [], []
         use = np.flatnonzero(grids.weights)
         b = _blocks(grids.coords[use])
         for i in range(0, len(b), group):
             g = use[np.concatenate(b[i:i+group])]
             x, ix = basis(torch.as_tensor(grids.coords[g], device=self.dev), True)
             self.parts.append((x.to(F32), torch.as_tensor(ix, device=self.dev), len(g)))
-            if i == 0:
-                order = [g]
-            else:
-                order.append(g)
+            order.append(g)
         self.w = torch.as_tensor(grids.weights[np.concatenate(order)], device=self.dev)
 
-    def __call__(self, c, s, n, clock, exact=F32):
+    def __call__(self, c, n, clock, exact=F32):
         rho = []
         for x, ix, _ in self.parts:
             f = x.to(exact) @ c[ix].to(exact)
-            r = 2*torch.einsum('xgi,gi->xg', f, f[0])
+            f = f.to(F64)
+            r = 2*(f*f[0]).sum(-1)
             r[1:] *= 2
-            rho.append(r.to(F64))
+            rho.append(r)
         rho = torch.cat(rho, 1)
         clock('XC products')
         e, v = wb97x(rho)
         exc, electrons, wv = (e*self.w).sum(), rho[0] @ self.w, v*self.w
         wv[0] /= 2
         clock('functional')
-        m, mc, at = torch.zeros((n, n), dtype=F64, device=self.dev), torch.zeros_like(c), 0
+        m, at = torch.zeros((n, n), dtype=F64, device=self.dev), 0
         for x, ix, k in self.parts:
-            y = torch.einsum('xgi,xg->gi', x, wv[:, at:at+k].to(F32))
-            m[ix[:, None], ix] += (y.T @ x[0]).to(F64)
+            y = torch.einsum('xgi,xg->gi', x.to(exact), wv[:, at:at+k].to(exact))
+            m[ix[:, None], ix] += (y.T @ x[0].to(exact)).to(F64)
             at += k
         clock('XC products')
         return float(exc), float(electrons), m+m.T
@@ -222,45 +222,50 @@ def lowest(f, x, clock):
     return e, x @ u
 
 
-def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, cycles=30, say=print):
-    """Energy, orbitals and times of wB97X. The steps and the test of convergence are those of PySCF."""
+def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, cycles=30, polish=0., say=print):
+    """Energy, orbitals and times of wB97X. The steps and the test of convergence are those of PySCF.
+
+    Until the orbital gradient is below .05, a wider share of K is in single precision. Below polish, the products
+    of the functional are in double precision."""
     import gridk
     clock = Clock(dev)
     lib = Library(library)
+    to = lambda a: torch.as_tensor(np.asarray(a), device=dev)
     mf = mol.KS(xc='wb97x')
     mf.grids.level = level
-    mf.grids.build()
     df = gridk.cosx(mf).with_df
     df.fit_ovlp = False
-    clock('CPU: grids')
     omega, long, short = mf._numint.rsh_and_hybrid_coeff('wb97x')
-    eng = df._get_engine((1., (long-short)/short, omega))
-    lib.handle(eng)
-    clock('CPU: pairs')
-    to = lambda a: torch.as_tensor(np.asarray(a), device=dev)
-    s, h, nocc = to(mf.get_ovlp()), to(mf.get_hcore()), mol.nelectron//2
-    d0, enuc = to(mf.get_init_guess(key='minao')), mol.energy_nuc()
-    from pyscf.df.addons import make_auxmol
-    clock('CPU: one-electron integrals and guess')
-    coulomb = Coulomb(mol, make_auxmol(mol, df.auxbasis), lib, dev)
-    clock('set up J')
+
+    def pairs():
+        eng = df._get_engine((1., (long-short)/short, omega))
+        lib.handle(eng)
+        return eng
+    nocc, enuc = mol.nelectron//2, mol.energy_nuc()
+    with ThreadPoolExecutor(3) as pool:  # on the CPU
+        grids, eng = pool.submit(mf.grids.build), pool.submit(pairs)
+        coulomb = pool.submit(lambda: Coulomb(mol, make_auxmol(mol, df.auxbasis), lib, dev))
+        s, h, d0 = to(mf.get_ovlp()), to(mf.get_hcore()), to(mf.get_init_guess(key='minao'))
+        grids.result()
+        eng, coulomb = eng.result(), coulomb.result()
+    clock('set up on the CPU')
     basis = Basis(mol, dev)
     exchange = Exchange(eng, basis, lib, s)
     clock('set up K')
     functional = Functional(mf.grids, basis)
     clock('set up XC')
     e, u = torch.linalg.eigh(s)
-    x = (u/e.sqrt())[:, e > 1e-8]
+    x = (u/e.sqrt())[:, e > 1e-6]  # as PySCF
     # orbitals of the guess: d0 = 2 c c^T
     e, u = torch.linalg.eigh(d0)
     c, orthonormal = (u*(e.clamp(min=0)/2).sqrt())[:, e > 1e-9], False
     clock('eigen')
-    d, j, dj, hist, last, ready = 2*c @ c.T, 0, 0, [], None, False
+    d, j, dj, hist, last, ready, g = 2*c @ c.T, 0, 0, [], None, False, None
     for it in range(1, cycles+1):
         j = j+coulomb(d-dj, j_split, clock)
         dj = d
-        k = exchange(c, s if orthonormal else None, k_split, clock)
-        exc, n, vxc = functional(c, s, len(s), clock)
+        k = exchange(c, s if orthonormal else None, k_split if k_split == 0 or g is not None and g < .05 else max(k_split, 1.), clock)
+        exc, n, vxc = functional(c, len(s), clock, F64 if g is not None and g < polish else F32)
         f = h+j-k*(short/2)+vxc
         energy = float((h*d).sum()+(j*d).sum()/2-(k*d).sum()*short/4)+exc+enuc
         g = None
@@ -298,7 +303,7 @@ def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, 
     return energy, c
 
 
-if __name__ == '__main__':  # LIBRARY MOLECULE K_SPLIT J_SPLIT [CONV]
+if __name__ == '__main__':  # LIBRARY MOLECULE K_SPLIT J_SPLIT [POLISH]
     import os
     import sys
     from pyscf import gto
@@ -308,6 +313,6 @@ if __name__ == '__main__':  # LIBRARY MOLECULE K_SPLIT J_SPLIT [CONV]
     scf(water, path, dev, say=lambda *a, **k: None)  # starts CUDA
     mol = gto.M(atom=f'{os.path.dirname(os.path.abspath(__file__))}/../bench/molecules/{name}.xyz', basis='def2-tzvpd', verbose=0)
     print(f'{name}: {mol.natm} atoms, {mol.nao} functions, splits {ks} {js}', flush=True)
-    scf(mol, path, dev, float(sys.argv[5]) if len(sys.argv) > 5 else 1e-6, float(ks), float(js))
+    scf(mol, path, dev, 1e-6, float(ks), float(js), polish=float(sys.argv[5]) if len(sys.argv) > 5 else 0.)
     if dev == 'cuda':
         print(f'most memory of torch {torch.cuda.max_memory_allocated()/2**30:.1f} GiB, free on the card {torch.cuda.mem_get_info()[0]/2**30:.1f}', flush=True)
