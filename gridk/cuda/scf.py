@@ -7,6 +7,7 @@ sensitive to rounding run in double precision, and so does everything at the end
 Every density matrix is factor*sum_s c_s c_s^T with the occupied orbitals c_s of each spin; closed shells are one spin
 with the factor 2. With device 'cpu' the same code runs without a GPU, to check values.
 """
+import copy
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -134,7 +135,8 @@ class Integration:
         self.sizes = [len(g) for b in groups for g in b]
         batches = [(grids.coords[np.concatenate(b)], [len(g) for g in b]) for b in groups]
         self.tables = Tables(basis, batches, int(functional.components > 1), F32, 1e-10, spare+2**28)
-        self.w = torch.as_tensor(grids.weights[np.concatenate([g for b in groups for g in b])], device=self.dev)
+        self.index = np.concatenate([g for b in groups for g in b])  # the points of grids in the order of the batches
+        self.w = torch.as_tensor(grids.weights[self.index], device=self.dev)
 
     def __call__(self, cs, factor, clock, precise=0):
         """precise: 0, all products in single precision; 1, those for the density in double; 2, all,
@@ -313,7 +315,7 @@ class Device:
             s, t = (torch.as_tensor(mol.intor(i, hermi=1), device=dev) for i in ('int1e_ovlp', 'int1e_kin'))
             [j.result() for j in jobs]
             eng, self.coulomb = eng and eng.result(), coulomb.result()
-        self.grids, self.k_grids = mf.grids if ks else None, df.grids
+        self.grids, self.k_grids = copy.copy(mf.grids) if ks else None, df.grids  # the forces are for these points, also if mf.grids changes
         self.s, self.h = s, t+self.coulomb.attraction()
         if mol.has_ecp():
             self.h += torch.as_tensor(mol.intor('ECPscalar', hermi=1), device=dev)

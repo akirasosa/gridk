@@ -47,8 +47,9 @@ def test_energy_and_forces(xc, spin, basis, atom):
     assert abs(mf.kernel()-ref.kernel()) < 1e-7 and mf.converged
     assert abs(np.array(mf.mo_energy)-ref.mo_energy).max() < 2e-6
     assert np.array_equal(mf.mo_occ, ref.mo_occ)
-    g, g_ref = mf.nuc_grad_method(), ref.nuc_grad_method()
-    assert abs(g.kernel()-g_ref.kernel()).max() < 2e-6
+    for response in (False, True):
+        g, g_ref = (m.nuc_grad_method().set(grid_response=response).kernel() for m in (mf, ref))
+        assert abs(g-g_ref).max() < 2e-6
 
 
 def test_little_memory(monkeypatch):
@@ -100,13 +101,24 @@ def test_dispersion():
     assert abs(mf.nuc_grad_method().kernel()-ref.nuc_grad_method().kernel()).max() < 2e-6
 
 
+def test_forces_keep_the_grid_of_the_energy():
+    _, mf = pair('pbe')
+    mf.kernel()
+    g = mf.nuc_grad_method().set(grid_response=True)
+    before = g.kernel()
+    mf.grids.set(level=1).build()
+    assert abs(g.kernel()-before).max() < 1e-9
+    other = g.set(grids=mf.grids).kernel()
+    assert 1e-5 < abs(other-before).max() < .1  # a grid for the gradient alone, as in PySCF
+
+
 def test_methods_for_the_cpu_afterwards():
     """They are those of gridk.cosx, also with a functional that is not that of the name."""
     ref, mf = pair('wb97x')
     for m in (ref, mf):
         m.define_xc_(lambda xc, *args, **kwargs: m._numint.libxc.eval_xc('pbe', *args, **kwargs), 'GGA', hyb=.25)
     assert abs(mf.kernel()-ref.kernel()) < 1e-7 and abs(mf.energy_tot()-mf.e_tot) < 1e-7
-    a, b = (m.nuc_grad_method().set(grid_response=True).kernel() for m in (ref, mf))
+    a, b = (m.nuc_grad_method().kernel(m.mo_energy, m.mo_coeff.copy(), m.mo_occ) for m in (ref, mf))  # not the orbitals kept on the GPU
     assert abs(a-b).max() < 2e-6
 
 
