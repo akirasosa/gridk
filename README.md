@@ -68,8 +68,9 @@ precision, so cards that are slow in double precision are useful too.
 | Molecule | Atoms | Basis functions | Energy | Forces | Memory for tensors |
 |---|---|---|---|---|---|
 | Ibuprofen | 33 | 723 | 11 s | 9 s | 1.7 GiB |
-| Imatinib | 68 | 1651 | 52 s | 26 s | 4.2 GiB |
+| Imatinib | 68 | 1651 | 56 s | 26 s | 4.2 GiB |
 | Rapamycin | 144 | 3155 | 5.6 min | 1.6 min | 11 GiB |
+| Trp-cage | 304 | 7135 | 63 min | 9.5 min | 10 GiB |
 
 - It needs PyTorch (`pip install 'gridk[cuda]'`) and `nvcc` from the CUDA
   toolkit. The kernels are compiled on first use, which takes one to two minutes,
