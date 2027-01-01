@@ -17,11 +17,11 @@ _COMPONENTS = {'LDA': 1, 'GGA': 4, 'MGGA': 5}
 def _groups(grids):
     """Indices of the points of each group, kept with the grid that they belong to."""
     known = getattr(grids, '_gridk_groups', None)
-    if known is None or known[0] is not grids.coords:
+    if known is None or known[0] is not grids.coords or known[1] is not grids.weights:
         use = np.flatnonzero(grids.weights)
         b = _blocks(grids.coords[use])
-        known = grids._gridk_groups = grids.coords, [use[np.concatenate(b[i:i+_GROUP])] for i in range(0, len(b), _GROUP)]
-    return known[1]
+        known = grids._gridk_groups = grids.coords, grids.weights, [use[np.concatenate(b[i:i+_GROUP])] for i in range(0, len(b), _GROUP)]
+    return known[2]
 
 
 def _local_functions(mol, loc, r, deriv):

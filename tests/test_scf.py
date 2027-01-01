@@ -76,17 +76,29 @@ def test_scf_goes_on_if_the_last_fine_step_is_not_converged(monkeypatch):
 
 def test_an_unfinished_scf_returns_an_energy_of_the_fine_grids():
     mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
-    mf = cosx(mol.HF()).run(max_cycle=2)
+    mf = cosx(mol.HF())
+    seen = []
+    mf.callback = lambda envs: seen.append(mf.energy_tot(envs['dm']))  # not a step of the SCF
+    mf.run(max_cycle=2)
     assert not mf.converged
+    assert abs(mf.e_tot-seen[-1]) < 1e-10
     assert abs(mf.e_tot-mf.energy_tot(mf.make_rdm1())) < 1e-10
 
 
-def test_another_convergence_test_keeps_the_fine_grids():
+def test_settings_that_keep_the_fine_grids():
     mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
-    mf = addons.smearing(cosx(mol.HF()), sigma=.01)
-    steps = count_steps(mf)
-    mf.run()
-    assert mf.converged and set(steps) == {1}
+    smeared, raised = addons.smearing(cosx(mol.HF()), sigma=.01), cosx(mol.HF(), level=0)
+    raised.with_df.grids_level_f = 1  # PySCF's own change of the level
+    for mf, last in (smeared, 1), (raised, 1):
+        steps = count_steps(mf)
+        mf.run()
+        assert mf.converged and steps[-1] == last and mf._two is None
+        assert abs(mf.e_tot-mf.energy_tot()) < 1e-8
+
+
+def test_one_electron():
+    mol = gto.M(atom='H 0 0 0', basis='def2-svp', spin=1, verbose=0)
+    assert cosx(mol.HF()).kernel() == mol.HF().kernel()
 
 
 def test_exact_exchange_and_reset():
