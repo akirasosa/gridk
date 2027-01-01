@@ -28,3 +28,4 @@ B = 'python g/gpu/bench.py'
 sh(f'{B} /tmp/big.so ibuprofen 1 --cpu --force')
 sh(f'{B} /tmp/small.so ibuprofen 1 --force')
 sh(f'{B} /tmp/big.so imatinib 1 --force')
+sh('python g/gpu/products.py')
