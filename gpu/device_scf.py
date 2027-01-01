@@ -304,6 +304,7 @@ def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, 
     c, orthonormal = (u*(e.clamp(min=0)/2).sqrt())[:, e > 1e-9], False
     clock('eigen')
     d, j, dj, hist, last, ready, g = 2*c @ c.T, 0, 0, [], None, False, None
+    store = 'cpu' if mol.natm > 100 else dev  # the history of DIIS
     for it in range(1, cycles+1):
         if dev == 'cuda' and mol.natm > 100:
             torch.cuda.empty_cache()  # the library allocates from the same memory
@@ -319,10 +320,10 @@ def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, 
             r = fc-sc @ (c.T @ fc)
             g = 2*float(torch.linalg.norm(x.T @ r))  # as PySCF: twice the block between occupied and empty orbitals
             t = fc @ sc.T
-            hist = (hist+[(f, x.T @ (t-t.T) @ x)])[-8:]
+            hist = (hist+[(f.to(store), (x.T @ (t-t.T) @ x).to(store))])[-8:]
         else:
             t = f @ d @ s
-            hist = [(f, x.T @ (t-t.T)/2 @ x)]
+            hist = [(f.to(store), (x.T @ (t-t.T)/2 @ x).to(store))]
         done = ready
         say(f'{it:3d} {energy:.8f} gradient {g or 0:.1e} electrons {n:.5f} {time.time()-clock.start:.1f} s', flush=True)
         if done:
@@ -337,7 +338,7 @@ def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, 
                 for q in range(p+1):
                     b[p, q] = b[q, p] = float((hist[p][1]*hist[q][1]).sum())
             w = np.linalg.lstsq(b, np.append(np.zeros(m), 1.), rcond=1e-15)[0][:m]
-            f = sum(float(a)*v[0] for a, v in zip(w, hist))
+            f = sum(float(a)*v[0] for a, v in zip(w, hist)).to(dev)
         clock('DIIS')
         e, c = lowest(f, x, clock)
         c, orthonormal = c[:, :nocc].contiguous(), True
