@@ -47,8 +47,9 @@ def test_energy_and_forces(xc, spin, basis, atom):
     assert abs(mf.kernel()-ref.kernel()) < 1e-7 and mf.converged
     assert abs(np.array(mf.mo_energy)-ref.mo_energy).max() < 2e-6
     assert np.array_equal(mf.mo_occ, ref.mo_occ)
-    g, g_ref = mf.nuc_grad_method(), ref.nuc_grad_method()
-    assert abs(g.kernel()-g_ref.kernel()).max() < 2e-6
+    for response in (False, True):
+        g, g_ref = (m.nuc_grad_method().set(grid_response=response).kernel() for m in (mf, ref))
+        assert abs(g-g_ref).max() < 2e-6
 
 
 def test_little_memory(monkeypatch):
@@ -106,7 +107,7 @@ def test_methods_for_the_cpu_afterwards():
     for m in (ref, mf):
         m.define_xc_(lambda xc, *args, **kwargs: m._numint.libxc.eval_xc('pbe', *args, **kwargs), 'GGA', hyb=.25)
     assert abs(mf.kernel()-ref.kernel()) < 1e-7 and abs(mf.energy_tot()-mf.e_tot) < 1e-7
-    a, b = (m.nuc_grad_method().set(grid_response=True).kernel() for m in (ref, mf))
+    a, b = (m.nuc_grad_method().kernel(m.mo_energy, m.mo_coeff.copy(), m.mo_occ) for m in (ref, mf))  # not the orbitals kept on the GPU
     assert abs(a-b).max() < 2e-6
 
 

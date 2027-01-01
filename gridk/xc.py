@@ -149,6 +149,12 @@ def _force(ni, mol, grids, xc, dms, kind):
     return out, point, energy
 
 
+def weights_known(grids):
+    """Whether gridk has the derivatives of the weights, for two partitions of space."""
+    return (grids.becke_scheme in (gen_grid.original_becke, gen_grid.becke_lko) and grids.atm_idx is not None
+            and grids.radii_adjust in (None, radi.treutler_atomic_radii_adjust, radi.becke_atomic_radii_adjust))
+
+
 class NumInt(numint.NumInt):
     """PySCF's numerical integration with another way to the matrices of an SCF step and to the forces."""
 
@@ -170,10 +176,8 @@ class NumInt(numint.NumInt):
         return _integrate(self, mol, grids, xc_code, _spins(dms), self._xc_type(xc_code))
 
     def can_force(self, mol, grids, xc, dm, response):
-        """Whether forces() covers this case. The derivatives of the weights are known for two partitions of space."""
-        known = (grids.becke_scheme in (gen_grid.original_becke, gen_grid.becke_lko) and grids.atm_idx is not None
-                 and grids.radii_adjust in (None, radi.treutler_atomic_radii_adjust, radi.becke_atomic_radii_adjust))
-        return (known or not response) and self._can(mol, grids, xc, dm, np.ndim(dm), 0, 1)
+        """Whether forces() covers this case."""
+        return (weights_known(grids) or not response) and self._can(mol, grids, xc, dm, np.ndim(dm), 0, 1)
 
     def forces(self, mol, grids, xc, dm):
         """See _force. One density matrix, or those of the two spins."""

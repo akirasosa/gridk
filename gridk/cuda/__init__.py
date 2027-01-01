@@ -12,6 +12,7 @@ from pyscf.lib import logger
 from pyscf.scf import hf, uhf
 
 from ..pyscf_plugin import cosx as _cosx
+from ..xc import weights_known
 
 __all__ = ['cosx']
 _KINDS = {hf.RHF, uhf.UHF, rks.RKS, uks.UKS}
@@ -99,10 +100,11 @@ class _GradientsOnGPU:
     def grad_elec(self, mo_energy=None, mo_coeff=None, mo_occ=None, atmlst=None):
         mf = self.base
         _check(mf)
-        if mf._solution is None or getattr(self, 'grid_response', False) or (mo_coeff is not None and mo_coeff is not mf._solution[0]):
+        response = getattr(self, 'grid_response', False) and hasattr(mf, 'xc')
+        if mf._solution is None or response and not weights_known(mf.grids) or (mo_coeff is not None and mo_coeff is not mf._solution[0]):
             return super().grad_elec(mo_energy, mo_coeff, mo_occ, atmlst)
         from .grad import gradient
-        de = gradient(mf._gpu, *mf._solution[1:], logger.new_logger(self).info)
+        de = gradient(mf._gpu, *mf._solution[1:], response, logger.new_logger(self).info)
         return de if atmlst is None else de[atmlst]
 
 

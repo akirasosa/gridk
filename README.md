@@ -96,7 +96,6 @@ cycles there and 15 on the T4, where its tensors took 10 GiB.
 - Dispersion corrections and effective core potentials work as in PySCF. Solvents,
   point charges, smearing, level shifts and other changes of the SCF are refused,
   before and after `cosx`. Callbacks are not called.
-- With `grid_response = True` the forces are computed on the CPU.
 
 ## Install
 
@@ -124,7 +123,9 @@ computes, including the motion of the grid points, the derivatives of the grid
 weights and that of the overlap fit. Call `mf.nuc_grad_method()`; the classes in
 `pyscf.grad` do not know about gridk.
 Without `grid_response = True`, the exchange-correlation part leaves out the
-motion of its own grid, as in PySCF.
+motion of its own grid, as in PySCF. Set it for geometry optimizations: at grid
+level 1 what is left out can exceed geomeTRIC's limits for convergence, and an
+optimization then goes on without getting anywhere. It costs little.
 Restricted, unrestricted and restricted open-shell objects work, also with
 range separation, and so do PySCF's interfaces to geometry optimizers.
 `bench/opt.py` runs a whole optimization with geomeTRIC.

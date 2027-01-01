@@ -134,7 +134,8 @@ class Integration:
         self.sizes = [len(g) for b in groups for g in b]
         batches = [(grids.coords[np.concatenate(b)], [len(g) for g in b]) for b in groups]
         self.tables = Tables(basis, batches, int(functional.components > 1), F32, 1e-10, spare+2**28)
-        self.w = torch.as_tensor(grids.weights[np.concatenate([g for b in groups for g in b])], device=self.dev)
+        self.index = np.concatenate([g for b in groups for g in b])  # the points of grids in the order of the batches
+        self.w = torch.as_tensor(grids.weights[self.index], device=self.dev)
 
     def __call__(self, cs, factor, clock, precise=0):
         """precise: 0, all products in single precision; 1, those for the density in double; 2, all,

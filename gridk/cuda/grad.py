@@ -105,11 +105,12 @@ def exchange(ex, c, grids, ao_atom, split, clock, blocks=64):
     return out, (u, 2*c)
 
 
-def functional(xc, cs, factor, ao_atom, natm, clock, T):
-    """Derivative of the exchange-correlation energy at fixed grid points and weights, which is PySCF's default. T: the number type of the products."""
+def functional(xc, cs, factor, ao_atom, natm, clock, T, grids=None):
+    """Derivative of the exchange-correlation energy. Without grids, its points and weights stay, which is PySCF's default. T: the number type of the products."""
     xc.tables.drop()
     basis, nc, at = xc.tables.basis, xc.functional.components, 0
     fao = torch.zeros((basis.nao, 3), dtype=F64, device=basis.dev)
+    e, gp = torch.zeros_like(xc.w), torch.zeros((len(xc.w), 3), dtype=F64, device=basis.dev)
     for xyz, _ in xc.tables.batches:
         for part in np.array_split(xyz, max(1, len(xyz)//512)):
             x, ix = basis(part, 2 if nc > 1 else 1, T)
@@ -117,8 +118,9 @@ def functional(xc, cs, factor, ao_atom, natm, clock, T):
             f = [x[:4] @ c[ix].to(T) for c in cs]
             rho = torch.stack([torch.cat([factor*torch.einsum('xgi,gi->xg', y, y[0]), factor/2*(y[1:]**2).sum((0, 2))[None]]) for y in (z.to(F64) for z in f)])
             rho[:, 1:4] *= 2
-            v = xc.functional(rho[:, :nc])[1]*xc.w[at:at+len(part)]
-            v = v.to(T)
+            s = slice(at, at+len(part))
+            e[s], v = xc.functional(rho[:, :nc])
+            v = (v*xc.w[s]).to(T)
             at += len(part)
             for c, y, p in zip(cs, f, v):
                 o = c[ix].to(T).T
@@ -131,12 +133,20 @@ def functional(xc, cs, factor, ao_atom, natm, clock, T):
                     if nc == 5:
                         t += sum(x[_SECOND[k][j]]*dy[j] for j in range(3))
                     fao[:, k].index_add_(0, ix, -2*factor*t.sum(0, dtype=F64))
+                    if grids is not None:  # moving a point is moving all functions the other way
+                        gp[s, k] += 2*factor*t.sum(1, dtype=F64)
     clock('XC')
-    return _sum_by(ao_atom, fao, natm)
+    out = _sum_by(ao_atom, fao, natm)
+    if grids is not None:
+        own = grids.atm_idx[xc.index]
+        out += _sum_by(own, gp, natm)+grad.weight_response(grids, grids.coords[xc.index], grids.weights[xc.index], own, e.cpu().numpy())
+        clock('XC grid weights on the CPU')
+    return out
 
 
-def gradient(dev, cs, fs, log=print):
-    """Derivative of the energy without the repulsion of the nuclei for each atom, from a Device, the occupied orbitals of each spin and their Fock matrices."""
+def gradient(dev, cs, fs, grid_response, log=print):
+    """Derivative of the energy without the repulsion of the nuclei for each atom, from a Device, the occupied orbitals of each spin and their Fock matrices.
+    grid_response: with the motion of the grid of the functional."""
     mol, clock = dev.mol, Clock(dev.dev)
     ao_atom = np.repeat(np.arange(mol.natm), np.diff(mol.aoslice_by_atom()[:, 2:])[:, 0])
     dm = dev.factor*sum(c @ c.T for c in cs)
@@ -148,7 +158,8 @@ def gradient(dev, cs, fs, log=print):
         out -= k*scale
         w += (u @ v.T+v @ u.T)*(scale/2)
     if dev.integration:
-        out += functional(dev.integration, cs, dev.factor, ao_atom, mol.natm, clock, F32 if dev.tight == 1 else F64)
+        out += functional(dev.integration, cs, dev.factor, ao_atom, mol.natm, clock, F32 if dev.tight == 1 else F64,
+                          dev.grids if grid_response else None)
     one = torch.stack([(torch.as_tensor(s, device=dm.device)*w).sum(1)-(torch.as_tensor(t, device=dm.device)*dm).sum(1)
                        for s, t in zip(mol.intor('int1e_ipovlp', comp=3), mol.intor('int1e_ipkin', comp=3))], 1)
     out += 2*_sum_by(ao_atom, one, mol.natm)
