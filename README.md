@@ -7,7 +7,8 @@ Range-separated hybrid functionals with large basis sets are a common choice for
 drug-like molecules, and for the reference data of machine-learned force fields:
 the OMol25 set uses ωB97M-V/def2-TZVPD and SPICE uses ωB97M-D3(BJ)/def2-TZVPPD.
 Exact exchange makes these calculations slow. gridk computes the exchange matrix
-K and the Coulomb matrix J with generated kernels, and leaves the rest to PySCF.
+K and the Coulomb matrix J with generated kernels, integrates the functional on
+compact groups of grid points, and leaves the rest to PySCF.
 
 A whole ωB97X/def2-TZVPD energy on 4 cores of a server CPU:
 
@@ -81,7 +82,7 @@ range separation, and so do PySCF's interfaces to geometry optimizers.
 
 ## Options
 
-`cosx(mf, level=1, auxbasis=None, tol=1e-9)`
+`cosx(mf, level=1, auxbasis=None, tol=1e-9, two_grids=True)`
 
 - `level`: PySCF's grid level for K, 0 (coarse) to 4. Level 0 takes about half
   the time of level 1.
@@ -89,6 +90,10 @@ range separation, and so do PySCF's interfaces to geometry optimizers.
 - `tol`: contributions to K below this size are skipped. Large molecules with
   diffuse functions need the default. At 1e-7 the noise in the orbital gradient
   can stop the SCF from converging.
+- `two_grids`: take most SCF steps on PySCF's level 0 grids, both for K and for the
+  functional. The result belongs to the grids asked for, see
+  [How it works](#how-it-works). If `mf` has its own convergence test, as with
+  smearing, all steps use the fine grids.
 
 `gridk.num_threads(n)` or the variable `GRIDK_NUM_THREADS` sets the number of
 threads. By default it follows PySCF. The macOS wheels of PySCF have no OpenMP;
@@ -155,6 +160,13 @@ were built from SMILES with RDKit and relaxed with the MMFF force field.
   recurrence gives all the integrals that are needed. They are recomputed in
   every iteration, so memory grows only with the square of the basis size.
 - A range-separated functional needs one pass over the grid, not two.
+- Most SCF steps use coarse grids, with the Fock matrix
+  F_coarse(D) + F_fine(D0) - F_coarse(D0). The correction is taken once when the
+  coarse grids dominate the error, and again later for tight convergence. What is left
+  is of second order in D - D0. The last step is always a full one on the fine grids,
+  and the SCF goes on there if that step is not converged.
+- For the functional, points are sorted into groups of 512 neighbours. Only the basis
+  functions that reach a group take part, in dense matrix products.
 - The forces use the same recipe with [e|0] one degree lower and higher. The
   product of the two density factors is formed first, so each force component is
   one sum over [e|0] (`tools/gen_grad.py`, `tools/gen_jgrad.py`).

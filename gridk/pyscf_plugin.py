@@ -9,6 +9,7 @@ from pyscf.lib import logger
 from pyscf.sgx import sgx
 from pyscf.soscf.newton_ah import _CIAH_SOSCF
 
+from . import xc
 from .coulomb import LAUX, Coulomb
 from .engine import Engine
 
@@ -257,7 +258,10 @@ class _GridKSCF:
     Gradients = nuc_grad_method
 
     def undo_sgx(self):
-        return lib.view(self, lib.drop_class(self.__class__, _GridKSCF)).undo_sgx()
+        mf = lib.view(self, lib.drop_class(self.__class__, _GridKSCF)).undo_sgx()
+        if isinstance(mf, scf.hf.KohnShamDFT):
+            mf._numint = xc.replace(mf._numint, xc.NumInt, dft.numint.NumInt)
+        return mf
 
     def newton(self):
         raise NotImplementedError('second-order SCF with gridk')
@@ -292,6 +296,8 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9, two_grids=True):
     df.optk = df.dfj = True
     mf.with_df = df
     # Full builds: with increments, the dropped terms of successive steps add up and slow convergence.
+    if isinstance(mf, scf.hf.KohnShamDFT):
+        mf._numint = xc.replace(mf._numint, dft.numint.NumInt, xc.NumInt)
     mf.rebuild_nsteps, mf.two_grids = 1, two_grids
     if isinstance(mf, _GridKSCF):
         return mf
