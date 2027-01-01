@@ -4,6 +4,9 @@ import subprocess
 import threading
 import time
 
+RUNS = ('ibuprofen --forces', 'imatinib --forces')  # of gpu.py
+OTHERS = ('ibuprofen df', 'ibuprofen direct', 'imatinib df', 'imatinib direct')  # of gpu4pyscf_run.py
+
 
 def sh(c):
     p = subprocess.Popen(c, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -25,5 +28,9 @@ sh('git clone -q --depth 1 -b claude/project-thread-m7m7nh https://github.com/ak
 # the sources of the branch with the library for the CPU of the release, which has not changed
 sh("""cd g && cp $(cd /; python -c 'import gridk,os;print(os.path.dirname(gridk.__file__))')/_gridk*.so gridk/ && mkdir gridk/cuda/src &&
 cp src/cuda/* src/pairs.h src/isa.h src/gridk.h src/boys_tables.h gridk/cuda/src/ && python tools/gen_cuda.py gridk/cuda/src/kernels_gpu.inc && python tools/gen_j_cuda.py gridk/cuda/src/kernels_j_gpu.inc""")
-for a in ('ibuprofen --forces', 'imatinib --forces', 'rapamycin --forces', 'trpcage --charge 1 --forces'):
+for a in RUNS:
     sh(f'PYTORCH_ALLOC_CONF=expandable_segments:True PYTHONPATH=g python g/bench/gpu.py {a}')
+if OTHERS:
+    sh('pip install -q gpu4pyscf-cuda13x cupy-cuda13x 2>&1 | tail -2; pip list 2>/dev/null | grep -i "cupy\\|pyscf"')
+for a in OTHERS:
+    sh(f'timeout 900 python g/bench/gpu4pyscf_run.py {a} --force')

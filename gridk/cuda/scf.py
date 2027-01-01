@@ -16,6 +16,7 @@ import torch
 from pyscf.df.addons import make_auxmol
 from pyscf.dft import gen_grid, radi
 from pyscf.scf import uhf
+from scipy.sparse import csr_matrix
 
 from ..engine import _blocks, _cart_shells, BLK
 from .basis import F32, F64, Basis, Tables, free_memory, make_room
@@ -213,10 +214,11 @@ class Coulomb:
     def __init__(self, mol, aux, lib, dev):
         self.mol, self.aux, self.dev = mol, aux, dev
         self.shells, c2s = _cart_shells(mol)
-        (l, loc, ptr, ex, co, xyz), self.aux_c2s = _cart_shells(aux)
+        (l, loc, ptr, ex, co, xyz), a = _cart_shells(aux)
+        self.aux_c2s = csr_matrix(a)
         if l.max() > 5:
             raise NotImplementedError('fitting functions above h')
-        self.nc, self.naux, n, e = len(c2s), len(self.aux_c2s), mol.natm, np.full(mol.natm, NUCLEUS)
+        self.nc, self.naux, n, e = len(c2s), len(a), mol.natm, np.full(mol.natm, NUCLEUS)
         i32 = np.int32
         nuclei = np.zeros(n, i32), np.arange(n, dtype=i32), np.arange(n+1, dtype=i32), e, (e/np.pi)**1.5, mol.atom_coords()
         self.fit = Charges(lib, self.shells, self.nc, (l, loc, ptr, ex, co, xyz))
