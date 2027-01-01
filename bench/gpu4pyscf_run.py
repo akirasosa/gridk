@@ -1,4 +1,4 @@
-"""The SCF and the forces of GPU4PySCF with the settings of device_scf.py: compare.py MOLECULE df|direct [--force]"""
+"""The SCF and the forces of GPU4PySCF with the settings of gpu.py: gpu4pyscf_run.py MOLECULE df|direct [--force]"""
 import os
 import sys
 import time
@@ -25,7 +25,7 @@ def done():
 w = make(water)  # starts CUDA
 w.kernel()
 w.nuc_grad_method().kernel()
-mol = gto.M(atom=f'{os.path.dirname(os.path.abspath(__file__))}/../bench/molecules/{name}.xyz', basis='def2-tzvpd', verbose=0)
+mol = gto.M(atom=f'{os.path.dirname(os.path.abspath(__file__))}/molecules/{name}.xyz', basis='def2-tzvpd', verbose=0)
 print(f'GPU4PySCF {method}, {name}: {mol.natm} atoms, {mol.nao} functions', flush=True)
 mf = make(mol)
 t = done()
