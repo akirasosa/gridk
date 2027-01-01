@@ -10,14 +10,15 @@ import ctypes as ct
 import numpy as np
 import scipy.linalg
 from pyscf import lib, scf
-from pyscf.dft.gen_grid import becke_lko
+from pyscf.dft.gen_grid import becke_lko, original_becke
 from pyscf.grad import rhf as rhf_grad, rks as rks_grad, rohf as rohf_grad, roks as roks_grad, uhf as uhf_grad, uks as uks_grad
 
+from . import xc
 from .engine import _GROUP, BLK, _d, _i, _p, _ptr, _shell_atoms, _so, _workers, num_threads
 
-_so.gridk_grad_k.restype, _so.gridk_grad_k.argtypes = ct.c_long, [_p, _i, _i, _i] + [_p]*7 + [_d, _i]
+_so.gridk_grad_k.restype, _so.gridk_grad_k.argtypes = ct.c_long, [_p, _i, _i, _i] + [_p]*7 + [_d, _d, _i]
 _so.gridk_grad_j.restype, _so.gridk_grad_j.argtypes = None, [_p, _i, _i, _i] + [_p]*4 + [_d, _i]
-_so.gridk_weight_grad.restype, _so.gridk_weight_grad.argtypes = None, [_i, _p, _p, ct.c_long] + [_p]*5 + [_i]
+_so.gridk_weight_grad.restype, _so.gridk_weight_grad.argtypes = None, [_i, _p, _p, ct.c_long] + [_p]*5 + [_i, _i]
 _CHUNK = 64  # blocks held in memory at once; four arrays per basis function instead of one
 
 
@@ -27,12 +28,18 @@ def _by_atom(atoms, x, natm):
     return out
 
 
+def _function_atoms(mol):
+    """Atom of each basis function."""
+    s = mol.aoslice_by_atom()
+    return np.repeat(np.arange(mol.natm), s[:, 3]-s[:, 2])
+
+
 def weight_response(grids, coords, weights, atoms, e):
     """sum_g (dw_g/dR_A) e_g for the molecular weights; atoms[g] is the owner of point g.
 
-    PySCF's own derivative of these weights is not exact for atoms about 5 bohr apart (seen with PySCF 2.15.1).
+    PySCF's own derivative of the weights for K is not exact for atoms about 5 bohr apart (seen with PySCF 2.15.1).
     """
-    if grids.becke_scheme is not becke_lko:
+    if grids.becke_scheme not in (becke_lko, original_becke):
         raise NotImplementedError('forces with another partition of the grid')
     mol, n = grids.mol, grids.mol.natm
     if not len(coords) == len(weights) == len(atoms) == len(e) or len(atoms) and not 0 <= np.min(atoms) <= np.max(atoms) < n:
@@ -42,7 +49,8 @@ def weight_response(grids, coords, weights, atoms, e):
         f = grids.radii_adjust(mol, grids.atomic_radii)
         adj = np.array([[f(i, j, 0) if i > j else 0. for j in range(n)] for i in range(n)], float)
     xyz, coords, atoms, out = mol.atom_coords(), np.ascontiguousarray(coords), np.asarray(atoms, np.int32), np.empty((n, 3))
-    _so.gridk_weight_grad(n, _ptr(xyz), _ptr(adj), len(weights), _ptr(coords), _ptr(weights), _ptr(atoms), _ptr(e), _ptr(out), num_threads())
+    _so.gridk_weight_grad(n, _ptr(xyz), _ptr(adj), len(weights), _ptr(coords), _ptr(weights), _ptr(atoms), _ptr(e), _ptr(out),
+                          grids.becke_scheme is becke_lko, num_threads())
     return out
 
 
@@ -53,9 +61,7 @@ def exchange(eng, dm, grids):
     if atoms.min(initial=0) < 0:
         raise ValueError('the engine was built without the atom of each grid point')
     mol, nth, n, nc = eng.mol, num_threads(), eng.mol.nao, eng.c2s.shape[0]
-    ao_atom = np.empty(n, int)
-    for a, (_, _, p, q) in enumerate(mol.aoslice_by_atom()):
-        ao_atom[p:q] = a
+    ao_atom = _function_atoms(mol)
     left, right = eng._factor(dm)
     sh_atom = _shell_atoms(mol)
     fsh = np.zeros((len(sh_atom), 3))
@@ -81,7 +87,7 @@ def exchange(eng, dm, grids):
                 return b, x, w, ix
             parts = list(ex.map(before, range(b0, b1, _GROUP)))
             _so.gridk_grad_k(eng._h, b1-b0, nc, len(fsh), _ptr(eng.R[b0:b1]), _ptr(eng.w[b0:b1]), _ptr(F), _ptr(G), _ptr(gR),
-                             _ptr(f1), _ptr(wmax), eng.thr, nth)
+                             _ptr(f1), _ptr(wmax), eng.thr, eng.single_limit(), nth)
             fsh += f1
 
             def after(k):
@@ -139,8 +145,19 @@ def coulomb(cou, dm):
     return out
 
 
+def functional(ni, mol, grids, code, dm, response):
+    """Derivative of the exchange-correlation energy for each atom, at fixed dm. Without response, the grid stays."""
+    shift, point, e = ni.forces(mol, grids, code, dm)
+    out = _by_atom(_function_atoms(mol), shift, mol.natm)
+    if response:
+        use = grids.weights != 0
+        xyz, w, atoms = grids.coords[use], grids.weights[use], grids.atm_idx[use]
+        out += _by_atom(atoms, point[use]*w[:, None], mol.natm) + weight_response(grids, xyz, w, atoms, e[use])
+    return out
+
+
 class _GridKGradients:
-    """The J and K terms are added per atom. PySCF's get_veff gets zeros in place of its derivative matrices."""
+    """The J and K terms and that of the functional are added per atom, without derivative matrices."""
 
     __name_mixin__ = 'GridK'
 
@@ -159,12 +176,34 @@ class _GridKGradients:
     def get_veff(self, mol=None, dm=None):
         if dm is None:
             dm = self.base.make_rdm1()
-        self._jk_force = self.base.with_df.jk_force(self.base, dm)
+        self._force = self.base.with_df.jk_force(self.base, dm)
+        if isinstance(self.base, scf.hf.KohnShamDFT):
+            veff = self._functional(mol or self.mol, dm)
+            if veff is not None:
+                return veff
         with lib.temporary_env(self, _in_veff=True):
             return super().get_veff(mol, dm)
 
+    def _functional(self, mol, dm):
+        """Add the forces of the functional. Returns the rest, which is nonlocal correlation from PySCF, as get_veff
+        does, or None if PySCF has to do all of it."""
+        mf, ni = self.base, self.base._numint
+        grids, nlcgrids = rks_grad._initialize_grids(self)
+        if not isinstance(ni, xc.NumInt) or not ni.can_force(mol, grids, mf.xc, dm, self.grid_response):
+            return None
+        self._force += functional(ni, mol, grids, mf.xc, dm, self.grid_response)
+        veff, exc = np.zeros(np.shape(dm)[:-2]+(3, mol.nao, mol.nao)), np.zeros((mol.natm, 3))
+        if mf.do_nlc():
+            f = rks_grad.get_nlc_vxc_full_response if self.grid_response else rks_grad.get_nlc_vxc
+            total = dm if np.ndim(dm) == 2 else dm[0]+dm[1]
+            e, v = f(ni, mol, nlcgrids, mf.xc if ni.is_nlc(mf.xc) else mf.nlc, total, verbose=self.verbose,
+                     max_memory=max(2000, self.max_memory*.9-lib.current_memory()[0]))
+            veff += v
+            exc = exc if e is None else e
+        return lib.tag_array(veff, exc1_grid=exc)
+
     def extra_force(self, atom_id, envs):
-        return super().extra_force(atom_id, envs) + self._jk_force[atom_id]
+        return super().extra_force(atom_id, envs) + self._force[atom_id]
 
 
 def make(mf):

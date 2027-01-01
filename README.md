@@ -8,17 +8,18 @@ drug-like molecules, and for the reference data of machine-learned force fields:
 the OMol25 set uses ωB97M-V/def2-TZVPD and SPICE uses ωB97M-D3(BJ)/def2-TZVPPD.
 Exact exchange makes these calculations slow. gridk computes the exchange matrix
 K and the Coulomb matrix J with generated kernels, integrates the functional on
-compact groups of grid points, and leaves the rest to PySCF.
+compact groups of grid points, does the same for the forces, and leaves the rest
+to PySCF.
 
-A whole ωB97X/def2-TZVPD energy on 4 cores of a server CPU:
+ωB97X/def2-TZVPD with gridk on 4 cores of a server CPU:
 
-| Molecule | Atoms | Basis functions | Time with gridk |
-|---|---|---|---|
-| Ibuprofen | 33 | 723 | 50 s |
-| Imatinib | 68 | 1651 | 5 min |
-| Rapamycin | 144 | 3155 | 32 min |
+| Molecule | Atoms | Basis functions | Energy | Forces |
+|---|---|---|---|---|
+| Ibuprofen | 33 | 723 | 37 s | 8 s |
+| Imatinib | 68 | 1651 | 3.3 min | 41 s |
+| Rapamycin | 144 | 3155 | 19 min | 3.7 min |
 
-For ibuprofen, PySCF alone takes 2.5 minutes with density fitting and 11 minutes
+For the energy of ibuprofen, PySCF alone takes 2.5 minutes with density fitting and 11 minutes
 with its own seminumerical exchange. An Apple M1 laptop took 1.7
 minutes with gridk 0.2. These runs use a coarser functional grid and a looser convergence limit
 than PySCF's defaults, see [Speed](#speed).
@@ -47,7 +48,7 @@ for xyz in geometries:                      # in Angstrom
     forces = -gradient                      # Hartree/Bohr
 ```
 
-The forces of J and K are fast, see below.
+The gradient takes less time than the energy, see below.
 
 ## Install
 
@@ -55,7 +56,7 @@ The forces of J and K are fast, see below.
 
 There are wheels for Linux on x86-64 and for macOS on Apple silicon. Elsewhere
 the package is compiled during installation, which needs GCC 11 or newer, or
-Clang, and takes about a minute. The same holds for the development version:
+Clang, and takes a few minutes. The same holds for the development version:
 
     uv add git+https://github.com/akirasosa/gridk
 
@@ -72,10 +73,10 @@ g.kernel()
 
 The forces of J and K are the exact derivatives of the energies that gridk
 computes, including the motion of the grid points, the derivatives of the grid
-weights and that of the overlap fit. PySCF adds the exchange-correlation part,
-which now takes most of the time. Call `mf.nuc_grad_method()`; the classes in
+weights and that of the overlap fit. Call `mf.nuc_grad_method()`; the classes in
 `pyscf.grad` do not know about gridk.
-Without `grid_response = True`, that part leaves out the motion of its own grid.
+Without `grid_response = True`, the exchange-correlation part leaves out the
+motion of its own grid, as in PySCF.
 Restricted, unrestricted and restricted open-shell objects work, also with
 range separation, and so do PySCF's interfaces to geometry optimizers.
 `bench/opt.py` runs a whole optimization with geomeTRIC.
@@ -121,12 +122,12 @@ of J and one of K at grid level 0, def2-TZVPD:
 
 | Molecule | Atoms | K | J | J with PySCF (density fitting, not stored) |
 |---|---|---|---|---|
-| Ibuprofen | 33 | 1.6 s | 0.3 s | 3.3 s |
-| Erlotinib | 52 | 5.1 s | 0.9 s | |
-| Imatinib | 68 | 8.3 s | 1.5 s | 24 s |
-| Rapamycin | 144 | 46 s | 8.5 s | 133 s |
+| Ibuprofen | 33 | 1.4 s | 0.3 s | 3.3 s |
+| Erlotinib | 52 | 4.1 s | 0.9 s | |
+| Imatinib | 68 | 6.4 s | 1.5 s | 24 s |
+| Rapamycin | 144 | 34 s | 8.5 s | 133 s |
 
-Level 1, the default, takes 1.7 to 1.9 times as long for K. PySCF's own
+Level 1, the default, takes 1.6 to 1.7 times as long for K. PySCF's own
 seminumerical K takes 13 s for ibuprofen at level 0 and 26 s at level 1. Times
 vary by about 10% between runs.
 
@@ -134,15 +135,15 @@ The matrix of the ωB97X functional takes 1.2 s for ibuprofen and 3.3 s for imat
 PySCF's grid level 1. PySCF takes 4 s and 17 s.
 
 Coarse grids in the first steps save most where the fine ones are costly and the limit is
-tight: with PySCF's defaults for the functional, ibuprofen takes 75 s instead of 106 s.
-With the settings of the first table they save 17% for ibuprofen and 5% for imatinib,
+tight: with PySCF's defaults for the functional, ibuprofen takes 64 s instead of 88 s.
+With the settings of the first table they save 6% for ibuprofen and nothing for imatinib,
 because K on level 0 still takes half the time of level 1 and there are a few more steps.
 
 To repeat the measurements after installing gridk, run from the source folder:
 
     python bench/run.py k ibuprofen --level 0 --compare
     python bench/run.py j ibuprofen --compare
-    python bench/run.py scf ibuprofen
+    python bench/run.py scf ibuprofen --forces
     python bench/run.py scf ibuprofen --with df
     python bench/run.py scf ibuprofen --with sgx
 
@@ -163,19 +164,24 @@ were built from SMILES with RDKit and relaxed with the MMFF force field.
   Gaussians. A fitting function is a pure derivative of a Gaussian, so one short
   recurrence gives all the integrals that are needed. They are recomputed in
   every iteration, so memory grows only with the square of the basis size.
+- Most integrals make small contributions to K. These are computed in single
+  precision, with twice as many grid points per vector. What counts as small
+  follows `tol` and `mf.conv_tol`, so that rounding errors do not keep the SCF from
+  converging.
 - A range-separated functional needs one pass over the grid, not two.
 - Most SCF steps use coarse grids, with the Fock matrix
   F_coarse(D) + F_fine(D0) - F_coarse(D0). The correction is taken once when the
   coarse grids dominate the error, and again later for tight convergence. What is left
   is of second order in D - D0. A converged SCF ends with a full step on the fine grids;
   it goes on there if that step is not converged.
-- For the functional, points are sorted into groups of 512 neighbours. Only the basis
-  functions that reach a group take part, in dense matrix products.
+- For the functional and its forces, points are sorted into groups of 512
+  neighbours. Only the basis functions that reach a group take part, in dense
+  matrix products. Nonlocal correlation (VV10) is left to PySCF.
 - The forces use the same recipe with [e|0] one degree lower and higher. The
   product of the two density factors is formed first, so each force component is
   one sum over [e|0] (`tools/gen_grad.py`, `tools/gen_jgrad.py`).
-- The derivative of the weights is computed here, because that of PySCF 2.15.1 is
-  slightly off for atoms about 5 bohr apart.
+- The derivative of the grid weights is computed here. That of PySCF 2.15.1 is
+  slightly off for atoms about 5 bohr apart on the grids for K.
 
 ## Limits
 
@@ -203,7 +209,7 @@ statements for K in rational arithmetic against a textbook recurrence.
 After a change in `tools/`, write the kernels again (`boys_tables.py` needs
 mpmath):
 
-    python tools/boys_tables.py src/boys_tables.h
+    python tools/boys_tables.py src
     python tools/gen.py src/kernels.inc
     python tools/gen_j.py src/kernels_j.inc
     python tools/gen_grad.py src/kernels_grad.inc

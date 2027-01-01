@@ -103,6 +103,11 @@ def bench_scf(mol, a):
     mf.kernel()
     print(f'{a.method} {a.xc}: converged {mf.converged}, E {mf.e_tot:.8f}, {time.perf_counter()-start:.1f} s'
           + ''.join(f', {k} {t:.1f}' for k, t in spent.items() if t))
+    if a.forces:
+        g = mf.nuc_grad_method()
+        if a.xc != 'hf':
+            g.grid_response = True
+        print(f'forces {shortest(g.kernel, 1)[0]:.1f} s')
 
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -115,6 +120,7 @@ p.add_argument('--repeat', type=int, default=2, help='k and j: report the shorte
 p.add_argument('--compare', action='store_true', help="k and j: also time PySCF's own code")
 p.add_argument('--with', dest='method', choices=['gridk', 'sgx', 'df'], default='gridk', help='scf: method for J and K')
 p.add_argument('--xc', default='wb97x', help='scf: functional, or hf')
+p.add_argument('--forces', action='store_true', help='scf: also time the forces')
 p.add_argument('--one-grid', action='store_true', help='scf: no coarse grids in the first steps')
 p.add_argument('--xc-level', type=int, default=1, help='scf: PySCF grid level for the functional')
 p.add_argument('--conv-tol', type=float, default=1e-6)

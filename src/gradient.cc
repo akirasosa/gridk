@@ -7,13 +7,15 @@ using coulomb::cart; using coulomb::ncart; using coulomb::parallel;
 extern "C" {
 // Grid term E = sum_g W(g) sum_ab F_a(g) A_ab(g) F_b(g). Writes G = A F (as gridk_apply), gR[blk][3][BLK] = minus the
 // derivative for each grid point without its weight, and fsh[3*shell] = derivatives for the shell centres.
-// A pair is skipped in a block when its contributions to both G*wmax and the forces are below thr.
+// A pair is skipped in a block when its contributions to both G*wmax and the forces are below thr, and computed in
+// single precision when they are below single.
 long gridk_grad_k(void *h, int nblk, int nc, int nsh, const double *R, const double *W, const double *F, double *G, double *gR, double *fsh,
-                  const double *wmax, double thr, int nthread) {
-  const Pairs &S = *static_cast<Pairs *>(h); const auto &tab = current_isa().gtable[S.op];
+                  const double *wmax, double thr, double single, int nthread) {
+  const Pairs &S = *static_cast<Pairs *>(h); const auto &tab = current_isa().gtable[S.op]; const auto &tab32 = current_isa().gtable32[S.op];
   std::vector<std::vector<double>> acc(nthread); std::atomic<long> count{0};
   parallel(nthread, nblk, [&](int me, std::atomic<int> &next) {
     std::vector<double> fm(nc), f1(3 * size_t(nsh), 0.); alignas(64) double sink[(LMAX + 1) * (LMAX + 2) / 2 * BLK] = {}; long n = 0;
+    Single s(S, nc); alignas(64) float w32[BLK], gr32[3 * BLK];
     for (int b; (b = next++) < nblk;) {
       const double *r = R + size_t(b) * 3 * BLK, *w = W + size_t(b) * BLK, *f = F + size_t(b) * nc * BLK;
       double *g = G + size_t(b) * nc * BLK, *gr = gR + size_t(b) * 3 * BLK, lo[3], hi[3], wt = 0;
@@ -21,6 +23,7 @@ long gridk_grad_k(void *h, int nblk, int nc, int nsh, const double *R, const dou
       for (int d = 0; d < 3; d++) { lo[d] = *std::min_element(r + d * BLK, r + (d + 1) * BLK); hi[d] = *std::max_element(r + d * BLK, r + (d + 1) * BLK); }
       for (int i = 0; i < BLK; i++) wt = std::max(wt, std::fabs(w[i]));
       for (int c = 0; c < nc; c++) { double m = 0; for (int i = 0; i < BLK; i++) m = std::max(m, std::fabs(f[size_t(c) * BLK + i])); fm[c] = m; }
+      s.start(r, f, lo, hi); std::copy(w, w + BLK, w32); std::fill(gr32, gr32 + 3 * BLK, 0.f);
       for (const Pair &p : S.pair) {
         double fa = 0, fb = 0, d2 = 0;
         for (int i = 0; i < ncart(p.la); i++) fa = std::max(fa, fm[p.oa + i]);
@@ -33,10 +36,19 @@ long gridk_grad_k(void *h, int nblk, int nc, int nsh, const double *R, const dou
         if (S.sr && far > 0) m *= std::erfc(S.omega * far);
         if (m < thr) continue;
         n += p.K;
+        if (m < single) {
+          s.load(p); float fA[3] = {}, fB[3] = {};
+          tab32[p.la * (p.la + 1) / 2 + p.lb][p.K == 1][p.same_centre](s.R, w32, p.K, s.prims.data(), s.b2.data(), s.AB, p.same_shell ? 1.f : 2.f,
+              &s.F[size_t(p.oa) * BLK], &s.F[size_t(p.ob) * BLK], &s.G[size_t(p.oa) * BLK], p.same_shell ? s.sink : &s.G[size_t(p.ob) * BLK], gr32, fA, fB);
+          for (int d = 0; d < 3; d++) { f1[3 * p.A_shell + d] += fA[d]; f1[3 * p.B_shell + d] += fB[d]; }
+          continue;
+        }
         tab[p.la * (p.la + 1) / 2 + p.lb][p.K == 1][p.same_centre](r, w, p.K, S.prims.data() + p.off, S.b2.data() + p.off, p.AB, p.same_shell ? 1. : 2.,
             f + size_t(p.oa) * BLK, f + size_t(p.ob) * BLK, g + size_t(p.oa) * BLK, p.same_shell ? sink : g + size_t(p.ob) * BLK, gr,
             f1.data() + 3 * p.A_shell, f1.data() + 3 * p.B_shell);
       }
+      s.finish(g);
+      for (int i = 0; i < 3 * BLK; i++) gr[i] += gr32[i];
     }
     count += n; acc[me] = std::move(f1);
   });
@@ -108,56 +120,59 @@ void gridk_grad_j(void *h, int nc, int nsh, int nax, const double *D, const doub
   for (auto &a : acc) { for (int i = 0; i < 3 * nsh; i++) fo[i] += a[i]; for (int i = 0; i < 3 * nax; i++) fx[i] += a[3 * size_t(nsh) + i]; }
 }
 
-// sum_g e_g dw_g/dR for the molecular weights of Laqua, Kussmann and Ochsenfeld, J. Chem. Phys. 149, 204111 (2018),
-// with the constants of PySCF: distances between atoms saturate at 5 bohr. adj[i*natm+j], i > j: size adjustment.
+// sum_g e_g dw_g/dR for the molecular weights of Becke, J. Chem. Phys. 88, 2547 (1988), or with lko those of Laqua,
+// Kussmann and Ochsenfeld, J. Chem. Phys. 149, 204111 (2018), with the constants of PySCF: distances between atoms
+// saturate at 5 bohr. adj[i*natm+j], i > j: size adjustment.
 // Point g moves with atom owner[g].
 void gridk_weight_grad(int natm, const double *A, const double *adj, long ng, const double *R, const double *w, const int *owner,
-                       const double *e, double *out, int nthread) {
-  constexpr double RC = 5; constexpr int MC = 12;
-  std::vector<double> inv(size_t(natm) * natm), ds(3 * size_t(natm) * natm);  // 1/s and grad(s)/s for each pair of atoms
-  for (int i = 0; i < natm; i++) for (int j = 0; j < i; j++) {
+                       const double *e, double *out, int lko, int nthread) {
+  constexpr double RC = 5, NEGLIGIBLE = 1e-15;  // share of an atom in a point, relative to the largest
+  constexpr int MC = 12;
+  std::vector<double> inv(size_t(natm) * natm), ds(3 * size_t(natm) * natm), q(size_t(natm) * natm);  // for a pair of atoms: 1/s, grad(s)/s, size adjustment
+  for (int i = 0; i < natm; i++) for (int j = 0; j < natm; j++) if (i != j) {
     double d[3], r = 0, t = 0, dt = 0, xm = 1;
     for (int k = 0; k < 3; k++) { d[k] = A[3 * i + k] - A[3 * j + k]; r += d[k] * d[k]; }
     r = std::sqrt(r);
     for (int m = 1; m <= MC; m++) { dt += xm; xm *= r / RC; t += xm / m; }
-    const double s = RC * (1 - std::exp(-t));
-    inv[size_t(i) * natm + j] = 1 / s;
-    for (int k = 0; k < 3; k++) ds[3 * (size_t(i) * natm + j) + k] = std::exp(-t) * dt * d[k] / (r * s);
+    const double s = lko ? RC * (1 - std::exp(-t)) : r, slope = lko ? std::exp(-t) * dt : 1; const size_t ij = size_t(i) * natm + j;
+    inv[ij] = 1 / s; q[ij] = i > j ? adj[ij] : -adj[size_t(j) * natm + i];
+    for (int k = 0; k < 3; k++) ds[3 * ij + k] = slope * d[k] / (r * s);
   }
   std::vector<std::vector<double>> acc(nthread); const long step = 512;
   parallel(nthread, int((ng + step - 1) / step), [&](int me, std::atomic<int> &next) {
-    struct Term { int i, j; double mu, lo, hi, dmu; };  // lo, hi: factors of p[i] and p[j]
-    std::vector<double> o(3 * size_t(natm), 0.), r(natm), u(3 * size_t(natm)), p(natm), c(natm); std::vector<Term> term; std::vector<int> act;
+    struct Term { int a, k; double mu, d; };  // d: derivative of log p[a] for mu
+    std::vector<double> o(3 * size_t(natm), 0.), r(natm), u(3 * size_t(natm)), p(natm); std::vector<Term> term; std::vector<int> order(natm);
     for (int b; (b = next++) < int((ng + step - 1) / step);) for (long g = b * step; g < std::min(ng, (b + 1) * step); g++) {
       const double we = w[g] * e[g]; const int own = owner[g];
       if (we == 0) continue;
-      double near = 1e300, sum = 0;
       for (int i = 0; i < natm; i++) {
         double d2 = 0;
         for (int k = 0; k < 3; k++) { u[3 * i + k] = R[3 * g + k] - A[3 * i + k]; d2 += u[3 * i + k] * u[3 * i + k]; }
-        r[i] = std::sqrt(d2); near = std::min(near, r[i]); p[i] = 1;
+        r[i] = std::sqrt(d2);
         for (int k = 0; k < 3; k++) u[3 * i + k] /= std::max(r[i], 1e-100);
       }
-      act.clear(); term.clear();
-      for (int i = 0; i < natm; i++) if (r[i] < near + RC) act.push_back(i); else p[i] = 0;
-      for (int a : act) for (int k = 0; k < natm; k++) {
-        if (k == a || (k > a && r[k] < near + RC)) continue;  // each pair with an active atom once
-        const int i = std::max(a, k), j = std::min(a, k); const double mu = (r[i] - r[j]) * inv[size_t(i) * natm + j];
-        const double q = adj[size_t(i) * natm + j], m = std::max(-1., std::min(1., mu));
-        // lo = 1 - f and hi = 1 + f are iterated in place of f, because lo is far below the rounding error of f near the ends
-        double lo = (1 - m) * (1 - q * (1 + m)), hi = (1 + m) * (1 + q * (1 - m)), d = 1 - 2 * q * m;
-        for (int n = 0; n < 3; n++) { const double a = lo, b = hi; d *= 1.5 * a * b; lo = .5 * a * a * (1 + b); hi = .5 * b * b * (1 + a); }
-        p[i] *= .5 * lo; p[j] *= .5 * hi;
-        if (lo > 0 && hi > 0 && std::fabs(mu) < 1) term.push_back({i, j, mu, .5 * lo, .5 * hi, .5 * d});
+      for (int i = 0; i < natm; i++) order[i] = i;
+      std::sort(order.begin(), order.end(), [&](int x, int y) { return r[x] < r[y]; });
+      term.clear(); double sum = 0, top = 0;
+      for (int a : order) {  // the nearest atoms have the smallest factors, so a negligible product shows early
+        const size_t first = term.size(); p[a] = 1;
+        for (int k : order) if (k != a) {
+          const size_t ak = size_t(a) * natm + k; const double mu = (r[a] - r[k]) * inv[ak], m = std::max(-1., std::min(1., mu));
+          // lo = 1 - f and hi = 1 + f are iterated in place of f, because lo is far below the rounding error of f near the ends
+          double lo = (1 - m) * (1 - q[ak] * (1 + m)), hi = (1 + m) * (1 + q[ak] * (1 - m)), d = 1 - 2 * q[ak] * m;
+          for (int n = 0; n < 3; n++) { const double x = lo, y = hi; d *= 1.5 * x * y; lo = .5 * x * x * (1 + y); hi = .5 * y * y * (1 + x); }
+          p[a] *= .5 * lo;
+          if (p[a] < NEGLIGIBLE * top && a != own) break;
+          if (lo > 0 && std::fabs(mu) < 1) term.push_back({a, k, mu, -d / lo});
+        }
+        if (p[a] < NEGLIGIBLE * top && a != own) { term.resize(first); p[a] = 0; }
+        sum += p[a]; top = std::max(top, p[a]);
       }
-      for (int a : act) sum += p[a];
-      for (int i = 0; i < natm; i++) c[i] = (i == own) - p[i] / sum;
       for (const Term &t : term) {
-        const double v = we * t.dmu * (c[t.j] / t.hi - c[t.i] / t.lo), h = v * inv[size_t(t.i) * natm + t.j];
-        const double *q = &ds[3 * (size_t(t.i) * natm + t.j)];
+        const size_t ak = size_t(t.a) * natm + t.k; const double v = we * t.d * ((t.a == own) - p[t.a] / sum), h = v * inv[ak];
         for (int k = 0; k < 3; k++) {
-          const double ui = h * u[3 * t.i + k], uj = h * u[3 * t.j + k], s = v * t.mu * q[k];
-          o[3 * t.i + k] -= ui + s; o[3 * t.j + k] += uj + s; o[3 * own + k] += ui - uj;
+          const double ua = h * u[3 * t.a + k], uk = h * u[3 * t.k + k], s = v * t.mu * ds[3 * ak + k];
+          o[3 * t.a + k] -= ua + s; o[3 * t.k + k] += uk + s; o[3 * own + k] += ua - uk;
         }
       }
     }

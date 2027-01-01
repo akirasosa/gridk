@@ -11,17 +11,24 @@ from pyscf.soscf.newton_ah import _CIAH_SOSCF
 
 from . import xc
 from .coulomb import LAUX, Coulomb
-from .engine import Engine
+from .engine import SINGLE, Engine
+
+
+# The largest contribution to K in single precision, as a multiple of the convergence limit. Rounding errors change the
+# energy from step to step of an SCF, which could not converge if they were above the limit. In a chain of 42 atoms
+# they were 5e-8 Hartree for contributions up to 1e-2, 3e-9 for 1e-3 and 1e-10 for 1e-4.
+_ROUNDING = 1e5
 
 
 class GridK(sgx.SGX):
     """PySCF's SGX object with J and K from gridk. J is integral-direct density fitting, as in PySCF."""
 
-    _keys = {'tol'}
+    _keys = {'tol', 'conv_tol'}
 
     def __init__(self, mol, auxbasis=None):
         super().__init__(mol, auxbasis)
         self.tol = 1e-9        # largest contribution to K that may be dropped, per shell pair and block
+        self.conv_tol = 1e-9   # that of the SCF, which the rounding errors have to stay below
         self._engines, self._mix, self._coulomb = {}, None, None
 
     def build(self, level=None):
@@ -70,8 +77,9 @@ class GridK(sgx.SGX):
             proj = next((e.proj for e in self._engines.values()), None)
             self._engines[op] = Engine(self.mol, self.grids.coords, self.grids.weights, *op, fit_overlap=self.fit_ovlp, proj=proj,
                                        atoms=self.grids.atm_idx)
-        self._engines[op].thr = self.tol
-        return self._engines[op]
+        e = self._engines[op]
+        e.thr, e.single = self.tol, min(SINGLE*self.tol, _ROUNDING*self.conv_tol)
+        return e
 
     def jk_force(self, mf, dm):
         """Derivatives of the Coulomb and exchange energies in mf for each atom, at fixed density matrices."""
@@ -85,6 +93,7 @@ class GridK(sgx.SGX):
             spins, f = [(dm, coef, occ)], .25
         else:
             spins, f = [(dm[i], None if coef is None else coef[i], None if coef is None else occ[i]) for i in (0, 1)], .5
+        self.conv_tol = mf.conv_tol
         out = grad.coulomb(self._coulomb, sum(s[0] for s in spins))
         omega, long, short = mf._numint.rsh_and_hybrid_coeff(mf.xc, spin=self.mol.spin) if isinstance(mf, scf.hf.KohnShamDFT) else (0, 1, 1)
         if omega == 0:
@@ -258,6 +267,7 @@ class _GridKSCF:
         return self._two.veff(self, self.mol if mol is None else mol, self.make_rdm1() if dm is None else dm, hermi)
 
     def _full_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
+        self.with_df.conv_tol = self.conv_tol
         return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
 
     def energy_elec(self, dm=None, h1e=None, vhf=None):

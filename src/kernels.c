@@ -1,7 +1,13 @@
-/* Compiled once per instruction set with -DISA=<name>.
+/* Compiled once per instruction set with -DISA=<name>, and again with -DSINGLE.
    Operators: 0 = 1/r, 1 = erf(w r)/r, 2 = a/r + b erf(w r)/r. */
 #include "gridk.h"
+#ifdef SINGLE
+#include "simd32.h"
+#define TABLE(n) CAT(n##32_,ISA)
+#else
 #include "simd.h"
+#define TABLE(n) CAT(n##_,ISA)
+#endif
 #include "boys_ops.h"
 #define CAT_(a,b) a##b
 #define CAT(a,b) CAT_(a,b)
@@ -18,4 +24,4 @@
 #define KN(n) n##_m
 #define BOYS boys_mix
 #include "kernels.inc"
-const ktab CAT(gridk_table_,ISA)[3]={table_c,table_l,table_m};
+const ktab TABLE(gridk_table)[3]={table_c,table_l,table_m};

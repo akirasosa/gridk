@@ -27,10 +27,14 @@ _p, _i, _d = ct.c_void_p, ct.c_int, ct.c_double
 _so.gridk_isa.restype, _so.gridk_isa.argtypes = ct.c_char_p, [ct.c_char_p]
 _so.gridk_pairs.restype, _so.gridk_pairs.argtypes = _p, [_i] + [_p]*6 + [_d]*4
 _so.gridk_free.argtypes = [_p]
-_so.gridk_apply.restype, _so.gridk_apply.argtypes = ct.c_long, [_p, _i, _i] + [_p]*4 + [_d, _i]
+_so.gridk_apply.restype, _so.gridk_apply.argtypes = ct.c_long, [_p, _i, _i] + [_p]*4 + [_d, _d, _i]
 BLK, LMAX = _so.gridk_blk(), _so.gridk_lmax()
 _GROUP = 8    # blocks that share one list of non-negligible basis functions
 _CHUNK = 128  # blocks held in memory at once
+# Contributions to K up to this multiple of the threshold are computed in single precision. This doubles the error of
+# the elements of K, 1e-8 for ibuprofen with def2-TZVPD and the default threshold. The exchange energy of a chain of
+# 42 atoms changed by 5e-8 Hartree, five times as much as by the threshold.
+SINGLE = 1e7
 
 
 _threads = int(os.environ.get('GRIDK_NUM_THREADS', 0))
@@ -121,6 +125,7 @@ class Engine:
         if b and omega <= 0:
             raise ValueError('omega must be positive')
         self.mol, self.thr, self.npair = mol, thr, 0
+        self.single = None  # contributions below this are computed in single precision; None: SINGLE*thr
         shells, self.c2s = _cart_shells(mol)
         self._h = _so.gridk_pairs(len(shells[0]), *map(_ptr, shells), a, b, omega, 1e-12)
         keep = weights != 0
@@ -189,6 +194,9 @@ class Engine:
             left, right = lib.dot(left, right.T), None
         return left, right
 
+    def single_limit(self):
+        return SINGLE*self.thr if self.single is None else self.single
+
     def get_k(self, dm):
         """K for one real symmetric density matrix."""
         nth, nc, n = num_threads(), self.c2s.shape[0], self.mol.nao
@@ -215,7 +223,8 @@ class Engine:
                         wmax[b-b0+j] = big[s].max()
                     return b, e, (x*w[:, None]).T, ix
                 parts = list(ex.map(before, range(b0, b1, _GROUP)))
-                self.npair += _so.gridk_apply(self._h, b1-b0, nc, _ptr(self.R[b0:b1]), _ptr(F), _ptr(G), _ptr(wmax), self.thr, nth)
+                self.npair += _so.gridk_apply(self._h, b1-b0, nc, _ptr(self.R[b0:b1]), _ptr(F), _ptr(G), _ptr(wmax), self.thr,
+                                               self.single_limit(), nth)
 
                 def after(k):
                     for b, e, wx, ix in parts[k::nth]:

@@ -8,7 +8,9 @@
 #include "pairs.h"
 extern "C" {
 #define DECL(isa) extern const ktab gridk_table_##isa[3]; extern const jtab *const gridk_jtable_##isa; \
-  extern const gtab gridk_gtable_##isa[3]; extern const jgtab *const gridk_jgtable_##isa;
+  extern const gtab gridk_gtable_##isa[3]; extern const jgtab *const gridk_jgtable_##isa; \
+  extern const ktab32 gridk_table32_##isa[3]; extern const gtab32 gridk_gtable32_##isa[3];
+#define TABLES(isa) {#isa, gridk_table_##isa, gridk_jtable_##isa, gridk_gtable_##isa, gridk_jgtable_##isa, gridk_table32_##isa, gridk_gtable32_##isa}
 #ifdef HAVE_avx512
 DECL(avx512)
 #endif
@@ -26,14 +28,14 @@ std::vector<Isa> isas() {
 #ifdef HAVE_avx512
   if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl") &&
       __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512cd"))
-    v.push_back({"avx512", gridk_table_avx512, gridk_jtable_avx512, gridk_gtable_avx512, gridk_jgtable_avx512});
+    v.push_back(TABLES(avx512));
 #endif
 #ifdef HAVE_avx2
   if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") && __builtin_cpu_supports("bmi2"))
-    v.push_back({"avx2", gridk_table_avx2, gridk_jtable_avx2, gridk_gtable_avx2, gridk_jgtable_avx2});
+    v.push_back(TABLES(avx2));
 #endif
 #endif
-  v.push_back({"generic", gridk_table_generic, gridk_jtable_generic, gridk_gtable_generic, gridk_jgtable_generic});
+  v.push_back(TABLES(generic));
   return v;
 }
 std::atomic<int> isa_index{0};
@@ -92,18 +94,21 @@ void gridk_free(void *h) { delete static_cast<Pairs *>(h); }
 long gridk_npair(void *h) { return long(static_cast<Pairs *>(h)->pair.size()); }
 
 // G_a(g) = sum_b A_ab(g) F_b(g). R: [nblk][3][BLK]; F, G: [nblk][nc][BLK]. A pair is skipped in a block
-// when (bound on A) * max|F| * wmax[block] < thr. Returns the number of primitive pairs evaluated.
-long gridk_apply(void *h, int nblk, int nc, const double *R, const double *F, double *G, const double *wmax, double thr, int nthread) {
-  const Pairs &S = *static_cast<Pairs *>(h);
+// when (bound on A) * max|F| * wmax[block] < thr, and computed in single precision when that is < single.
+// Returns the number of primitive pairs evaluated.
+long gridk_apply(void *h, int nblk, int nc, const double *R, const double *F, double *G, const double *wmax, double thr, double single, int nthread) {
+  const Pairs &S = *static_cast<Pairs *>(h); const auto &tab32 = current_isa().table32[S.op];
   std::atomic<int> next{0}; std::atomic<long> count{0};
   auto run = [&] {
     std::vector<double> fm(nc); alignas(64) double sink[(LMAX + 1) * (LMAX + 2) / 2 * BLK]; long n = 0;
+    Single s(S, nc);
     for (int b; (b = next++) < nblk;) {
       const double *r = R + size_t(b) * 3 * BLK, *f = F + size_t(b) * nc * BLK; double *g = G + size_t(b) * nc * BLK;
       std::memset(g, 0, sizeof(double) * nc * BLK);
       double lo[3], hi[3];
       for (int d = 0; d < 3; d++) { lo[d] = *std::min_element(r + d * BLK, r + (d + 1) * BLK); hi[d] = *std::max_element(r + d * BLK, r + (d + 1) * BLK); }
       for (int c = 0; c < nc; c++) { double m = 0; for (int i = 0; i < BLK; i++) m = std::max(m, std::fabs(f[size_t(c) * BLK + i])); fm[c] = m; }
+      s.start(r, f, lo, hi);
       for (const Pair &p : S.pair) {
         double m = 0, d2 = 0;
         for (int i = 0; i < ncart(p.la); i++) m = std::max(m, fm[p.oa + i]);
@@ -116,9 +121,16 @@ long gridk_apply(void *h, int nblk, int nc, const double *R, const double *F, do
         if (S.sr && far > 0) m *= std::erfc(S.omega * far);
         if (m < thr) continue;
         n += p.K;
+        if (m < single) {
+          s.load(p);
+          tab32[p.la * (p.la + 1) / 2 + p.lb][p.K == 1][p.same_centre](s.R, p.K, s.prims.data(), s.AB, &s.F[size_t(p.oa) * BLK], &s.F[size_t(p.ob) * BLK],
+              &s.G[size_t(p.oa) * BLK], p.same_shell ? s.sink : &s.G[size_t(p.ob) * BLK]);
+          continue;
+        }
         double *ga = g + size_t(p.oa) * BLK, *gb = g + size_t(p.ob) * BLK;
         p.f(r, p.K, S.prims.data() + p.off, p.AB, f + size_t(p.oa) * BLK, f + size_t(p.ob) * BLK, ga, p.same_shell ? sink : gb);
       }
+      s.finish(g);
     }
     count += n;
   };
