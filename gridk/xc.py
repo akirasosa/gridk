@@ -1,11 +1,11 @@
-"""Exchange-correlation energy and matrix of PySCF's functionals, with dense BLAS on compact groups of grid points.
+"""Exchange-correlation energy, matrix and forces of PySCF's functionals, with dense BLAS on compact groups of grid points.
 
 Few basis functions reach a group of neighbouring points, so their density and matrix elements are small dense products.
 PySCF takes the points atom by atom and skips pairs of negligible shells one by one.
 """
 import numpy as np
 from pyscf import gto, lib
-from pyscf.dft import gen_grid, numint
+from pyscf.dft import gen_grid, numint, radi
 
 from .engine import _blocks, _workers, num_threads
 
@@ -32,7 +32,7 @@ def _local_functions(mol, loc, r, deriv):
         return None, shells
     part = mol.copy(deep=False)
     part._bas = mol._bas[shells]
-    name = f"GTOval_{'cart' if mol.cart else 'sph'}" + ('_deriv1' if deriv else '')
+    name = f"GTOval_{'cart' if mol.cart else 'sph'}" + (f'_deriv{deriv}' if deriv else '')
     x = gto.eval_gto(part, name, r, non0tab=np.ascontiguousarray(mask[:, shells]))
     return x if deriv else x[None], np.concatenate([np.arange(loc[s], loc[s+1]) for s in shells])
 
@@ -45,14 +45,24 @@ def _orbitals(dm):
     return c[:, occ != 0], occ[occ != 0]
 
 
-def _density(x, ix, c, occ, n):
-    """Density, its gradient and the kinetic energy density, as many of them as n says."""
+def _spins(dms):
+    """The two density matrices, with their orbitals if dms has them."""
+    c, occ = getattr(dms, 'mo_coeff', None), getattr(dms, 'mo_occ', None)
+    if np.ndim(c) == 3 and np.ndim(occ) == 2:
+        return [lib.tag_array(d, mo_coeff=c[i], mo_occ=occ[i]) for i, d in enumerate(dms)]
+    return list(dms)
+
+
+def _times_density(x, ix, c, occ):
+    """Product of the density matrix with functions on the grid, [function, point]."""
     if occ is None:
-        half = c[np.ix_(ix, ix)]
-        d = [half @ y.T for y in x[:1 if n < 5 else 4]]
-    else:
-        c = c[ix]
-        d = [(c*occ) @ (c.T @ y.T) for y in x[:1 if n < 5 else 4]]
+        return [c[np.ix_(ix, ix)] @ y.T for y in x]
+    c = c[ix]
+    return [(c*occ) @ (c.T @ y.T) for y in x]
+
+
+def _density(x, d, n):
+    """Density, its gradient and the kinetic energy density, as many of them as n says, from d = D x."""
     rho = np.empty((n, x.shape[1]))
     for i in range(min(n, 4)):
         rho[i] = np.einsum('ig,ig->g', x[i].T, d[0])*(2 if i else 1)
@@ -81,11 +91,11 @@ def _integrate(ni, mol, grids, xc, dms, kind):
     def part(k):
         electrons, energy, v = np.zeros(ns), 0., np.zeros((ns, n, n))
         for g in groups[k::nth]:
-            x, ix = _local_functions(mol, loc, grids.coords[g], nc > 1)
+            x, ix = _local_functions(mol, loc, grids.coords[g], int(nc > 1))
             if x is None:
                 continue
             w = grids.weights[g]
-            rho = np.array([_density(x, ix, c, occ, nc) for c, occ in orbitals])
+            rho = np.array([_density(x, _times_density(x[:1 if nc < 5 else 4], ix, *o), nc) for o in orbitals])
             arg = rho[:, 0] if nc == 1 else rho
             exc, vxc = ni.eval_xc_eff(xc, arg if ns == 2 else arg[0], deriv=1, xctype=kind, spin=ns-1)[:2]
             electrons += rho[:, 0] @ w
@@ -99,8 +109,48 @@ def _integrate(ni, mol, grids, xc, dms, kind):
     return sum(o[0] for o in out), sum(o[1] for o in out), v+v.transpose(0, 2, 1)
 
 
+def _force(ni, mol, grids, xc, dms, kind):
+    """Derivative of the energy for a shift of each basis function, [function, 3], and for each point of the grid
+    (without its weight, [point, 3]) and its energy per weight. The density matrices are fixed, as in _integrate."""
+    nc, ns, nth, loc = _COMPONENTS[kind], len(dms), num_threads(), mol.ao_loc_nr()
+    groups, orbitals = _groups(grids), [_orbitals(d) for d in dms]
+    point, energy = np.zeros((len(grids.weights), 3)), np.zeros(len(grids.weights))
+    second = np.array([[4, 5, 6], [5, 7, 8], [6, 8, 9]])
+
+    def part(k):
+        out = np.zeros((mol.nao, 3))
+        for g in groups[k::nth]:
+            x, ix = _local_functions(mol, loc, grids.coords[g], 1 if nc == 1 else 2)
+            if x is None:
+                continue
+            d = [_times_density(x[:1 if nc < 5 else 4], ix, *o) for o in orbitals]
+            rho = np.array([_density(x, y, nc) for y in d])
+            arg = rho[:, 0] if nc == 1 else rho
+            exc, vxc = ni.eval_xc_eff(xc, arg if ns == 2 else arg[0], deriv=1, xctype=kind, spin=ns-1)[:2]
+            energy[g] = rho[:, 0].sum(axis=0)*np.ravel(exc)
+            w = grids.weights[g]
+            for y, o, v in zip(d, orbitals, np.reshape(vxc, (ns, nc, -1))):
+                # the change of rho is 2 dx y[0], that of its gradient 2 (d(grad x) y[0] + dx y[1:]) and so on
+                first = 2*v[0]*y[0]
+                if nc == 4:
+                    first += _times_density([sum(x[i]*v[i, :, None] for i in (1, 2, 3))], ix, *o)[0]*2
+                elif nc == 5:
+                    first += sum(y[i]*(2*v[i]) for i in (1, 2, 3))
+                grad = [2*v[i]*y[0]+(v[4]*y[i] if nc == 5 else 0) for i in (1, 2, 3)] if nc > 1 else ()
+                for a in range(3):
+                    q = x[a+1].T*first
+                    for i, h in enumerate(grad):
+                        q += x[second[a, i]].T*h
+                    out[ix, a] -= q @ w
+                    point[g, a] += q.sum(axis=0)
+        return out
+    with _workers(nth) as ex:
+        out = sum(ex.map(part, range(nth)))
+    return out, point, energy
+
+
 class NumInt(numint.NumInt):
-    """PySCF's numerical integration with another way to the matrices of an SCF step."""
+    """PySCF's numerical integration with another way to the matrices of an SCF step and to the forces."""
 
     def _can(self, mol, grids, xc, dm, ndim, relativity, hermi):
         kind = self._xc_type(xc)
@@ -117,11 +167,17 @@ class NumInt(numint.NumInt):
     def nr_uks(self, mol, grids, xc_code, dms, relativity=0, hermi=1, max_memory=2000, verbose=None):
         if not self._can(mol, grids, xc_code, dms, 3, relativity, hermi):
             return super().nr_uks(mol, grids, xc_code, dms, relativity, hermi, max_memory, verbose)
-        c, occ = getattr(dms, 'mo_coeff', None), getattr(dms, 'mo_occ', None)
-        pair = list(dms)
-        if np.ndim(c) == 3 and np.ndim(occ) == 2:
-            pair = [lib.tag_array(d, mo_coeff=c[i], mo_occ=occ[i]) for i, d in enumerate(dms)]
-        return _integrate(self, mol, grids, xc_code, pair, self._xc_type(xc_code))
+        return _integrate(self, mol, grids, xc_code, _spins(dms), self._xc_type(xc_code))
+
+    def can_force(self, mol, grids, xc, dm, response):
+        """Whether forces() covers this case. The derivatives of the weights are known for two partitions of space."""
+        known = (grids.becke_scheme in (gen_grid.original_becke, gen_grid.becke_lko) and grids.atm_idx is not None
+                 and grids.radii_adjust in (None, radi.treutler_atomic_radii_adjust, radi.becke_atomic_radii_adjust))
+        return (known or not response) and self._can(mol, grids, xc, dm, np.ndim(dm), 0, 1)
+
+    def forces(self, mol, grids, xc, dm):
+        """See _force. One density matrix, or those of the two spins."""
+        return _force(self, mol, grids, xc, [dm] if np.ndim(dm) == 2 else _spins(dm), self._xc_type(xc))
 
 
 def replace(ni, old, new):

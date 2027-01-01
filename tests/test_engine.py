@@ -44,8 +44,22 @@ def test_against_libcint(isa, op):
         dm = rng.normal(size=(mol.nao, mol.nao))
         dm += dm.T
         ref = reference(mol, xyz, w, dm, *op)
-        k = Engine(mol, xyz, w, *op, thr=0, fit_overlap=False).get_k(dm)
-        assert abs(k-ref).max() < 1e-12*abs(ref).max()
+        e = Engine(mol, xyz, w, *op, thr=0, fit_overlap=False)
+        assert abs(e.get_k(dm)-ref).max() < 1e-12*abs(ref).max()
+        e.thr, e.single = 1e-30, 1e60  # everything in single precision
+        assert 1e-9 < abs(e.get_k(dm)-ref).max()/abs(ref).max() < 1e-6
+
+
+def test_single_precision_by_default():
+    """Small contributions only: the error stays near the threshold of 1e-9, also far from the origin."""
+    engine.isa(ISAS[0])
+    mol = gto.M(atom='O 500 0 .1; H 500.76 .1 .6; H 499.3 .05 .68', basis='def2-tzvpd', verbose=0)
+    grids = mol.RKS().grids
+    grids.level = 0
+    grids.build()
+    e, dm = Engine(mol, grids.coords, grids.weights), mol.RHF().get_init_guess()
+    k, e.single = e.get_k(dm), 0
+    assert 0 < abs(k-e.get_k(dm)).max() < 5e-9
 
 
 def test_low_rank_density_gives_the_same_k():

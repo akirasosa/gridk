@@ -99,7 +99,7 @@ def kernel(la, lb, axis, one=False, sc=False):
     for j in range(len(cb)):
         t = [(T[q, j], qi) for qi, q in enumerate(bet) if (q, j) in T]
         s += f"   ST(Gb+{j}*BLK+g,LD(Gb+{j}*BLK+g)+"+"+".join(f"y{qi}" if sum(c[1]) == 0 else f"{M(*c)}*y{qi}" for c, qi in t)+");\n"
-    h = f"static void KN({name(la, lb, one, sc)})(const double*R,int K,const prim*p,const double*AB,const double*Fa,const double*Fb,double*Ga,double*Gb){{\n"+"".join(mon.values())
+    h = f"static void KN({name(la, lb, one, sc)})(const real*R,int K,const prim*p,const real*AB,const real*Fa,const real*Fb,real*Ga,real*Gb){{\n"+"".join(mon.values())
     h += "  for(int g=0;g<BLK;g+=VL){const vd RX=LD(R+g),RY=LD(R+BLK+g),RZ=LD(R+2*BLK+g);\n"
     if one: h += "   const prim*q=p;\n"
     else: h += "   vd "+",".join(f"{an(e)}=ZERO" for e in tg)+";\n   for(int k=0;k<K;k++){const prim*q=p+k;\n"

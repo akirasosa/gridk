@@ -15,7 +15,7 @@ from multiprocessing import Pool
 from gen import CLS, comps, dec, name, nm, recurrence, search
 def add(a, b): return tuple(x+y for x, y in zip(a, b))
 UNIT = [(1, 0, 0), (0, 1, 0), (0, 0, 1)]
-ARGS = "const double*R,const double*W,int K,const prim*p,const double*b2,const double*AB,double m,const double*Fa,const double*Fb,double*Ga,double*Gb,double*gR,double*fA,double*fB"
+ARGS = "const real*R,const real*W,int K,const prim*p,const real*b2,const real*AB,real m,const real*Fa,const real*Fb,real*Ga,real*Gb,real*gR,real*fA,real*fB"
 
 def orders(la, lb, sc):
     top = la+lb; low = top if sc else la
@@ -77,7 +77,7 @@ def kernel(la, lb, axis, one=False, sc=False):
     h += "".join(f"   const vd {a}={b};\n" for a, b, _ in nodes)
     if not one: h += "".join(f"   {n(c, e)}+={f}{nm(e, 0)};\n" for c, f, e in acc)+"   }\n"
     h += body+"  }\n"
-    for x in range(3): h += f"  {{const double a=HSUM(sP{x})"+("" if sc else f",b=HSUM(sB{x})")+f";fA[{x}]+=a"+("" if sc else f"-b;fB[{x}]+=b")+";}\n"
+    for x in range(3): h += f"  {{const real a=HSUM(sP{x})"+("" if sc else f",b=HSUM(sB{x})")+f";fA[{x}]+=a"+("" if sc else f"-b;fB[{x}]+=b")+";}\n"
     return h+"}\n"
 
 def work(c):

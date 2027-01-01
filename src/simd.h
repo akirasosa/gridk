@@ -4,6 +4,7 @@
 #pragma once
 #include <math.h>
 #include "boys_tables.h"
+#define real double
 #define INL static inline __attribute__((always_inline))
 #ifdef __AVX512F__
 #include <immintrin.h>
@@ -101,8 +102,3 @@ INL vd VSQRT(vd v){
  return v;
 #endif
 }
-/* B[m] = pr F_m(t), m = 0..L, by downward recurrence */
-INL void boys(const int L,vd t,vd pr,vd*B){
- vd e=ZERO,f=boystop(t,L,&e);const vd t2=t+t;B[L]=f*pr;
- #pragma GCC unroll 14
- for(int m=L-1;m>=0;m--){f=(t2*f+e)*SET1(1./(2*m+1));B[m]=f*pr;}}
