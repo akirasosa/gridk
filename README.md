@@ -22,7 +22,7 @@ to PySCF.
 For the energy of ibuprofen, PySCF alone takes 2.5 minutes with density fitting and 11 minutes
 with its own seminumerical exchange. An Apple M1 laptop took 1.7
 minutes with gridk 0.2. These runs use a coarser functional grid and a looser convergence limit
-than PySCF's defaults, see [Speed](#speed).
+than PySCF's defaults, see [Speed](#speed). One NVIDIA GPU does the same, [see below](#on-an-nvidia-gpu).
 
 ## Use
 
@@ -49,6 +49,45 @@ for xyz in geometries:                      # in Angstrom
 ```
 
 The gradient takes less time than the energy, see below.
+
+## On an NVIDIA GPU
+
+```python
+from gridk.cuda import cosx
+
+mf = cosx(mol.KS(xc='wb97x'))
+energy = mf.kernel()
+gradient = mf.nuc_grad_method().kernel()
+```
+
+The whole SCF and the forces then run on one GPU. Most of the work is in single
+precision, so cards that are slow in double precision are useful too.
+
+ωB97X/def2-TZVPD with the settings of the first table, on a Tesla T4:
+
+| Molecule | Atoms | Basis functions | Energy | Forces | Memory for tensors |
+|---|---|---|---|---|---|
+| Ibuprofen | 33 | 723 | 11 s | 8 s | 1.7 GiB |
+| Imatinib | 68 | 1651 | 56 s | 26 s | 4.2 GiB |
+| Rapamycin | 144 | 3155 | 6.0 min | 1.6 min | 11 GiB |
+| Trp-cage | 304 | 7135 | 63 min | 9.5 min | 10 GiB |
+
+- It needs PyTorch (`pip install 'gridk[cuda]'`) and `nvcc` from the CUDA
+  toolkit. The kernels are compiled on first use, which takes one to two minutes,
+  and kept in `~/.cache/gridk`. `NVCC` and `GRIDK_CACHE` change the two paths.
+- RHF, UHF, RKS and UKS with basis functions up to f and fitting functions up to
+  h. All functionals of PySCF without non-local correlation work. Closed shells
+  with ωB97X are fastest, because the others are evaluated by libxc on the CPU.
+- Memory grows with the square of the basis size. Tables of basis functions are
+  kept while there is room and computed again otherwise. `gpu_memory=12` makes
+  the tables stop at 12 GiB. The matrices themselves can need more.
+- It runs on the first GPU. `CUDA_VISIBLE_DEVICES` chooses another.
+- `level`, `auxbasis` and `tol` are the same as below. With `conv_tol` below 1e-6
+  the last steps use more double precision and take longer.
+- Dispersion corrections and effective core potentials work as in PySCF. Solvents,
+  point charges, smearing, level shifts and other changes of the SCF are refused,
+  before and after `cosx`. Callbacks are not called.
+- With `grid_response = True` the forces are computed on the CPU.
 
 ## Install
 
@@ -150,7 +189,11 @@ To repeat the measurements after installing gridk, run from the source folder:
 The whole calculations in the first table use grid level 1 for K, PySCF's grid
 level 1 for the functional and `conv_tol=1e-6`. PySCF's own defaults for the
 last two are 3 and 1e-9, which take longer. The geometries in `bench/molecules`
-were built from SMILES with RDKit and relaxed with the MMFF force field.
+were built from SMILES with RDKit and relaxed with the MMFF force field. Trp-cage
+is the first model of 1L2Y in the Protein Data Bank.
+
+The measurements on a GPU are `python bench/gpu.py imatinib --forces` and
+`python bench/gpu4pyscf_run.py imatinib df --force`.
 
 ## How it works
 
@@ -182,6 +225,10 @@ were built from SMILES with RDKit and relaxed with the MMFF force field.
   one sum over [e|0] (`tools/gen_grad.py`, `tools/gen_jgrad.py`).
 - The derivative of the grid weights is computed here. That of PySCF 2.15.1 is
   slightly off for atoms about 5 bohr apart on the grids for K.
+- On a GPU, each block of 128 points is one CUDA block, and each thread takes one
+  point through all pairs of shells of one kind. Pairs with a large bound run in
+  double precision. The kernels come from the same recurrences (`tools/gen_cuda.py`,
+  `tools/gen_j_cuda.py`) and are written when the package is built.
 
 ## Limits
 
@@ -205,6 +252,7 @@ Integrals are compared with libcint for every operator and every instruction set
 of the machine, energies with PySCF, and forces with finite differences of the
 energy. `tests/test_exact.py` runs the generated
 statements for K in rational arithmetic against a textbook recurrence.
+`tests/test_cuda.py` needs PyTorch and runs the code for the GPU on the CPU.
 
 After a change in `tools/`, write the kernels again (`boys_tables.py` needs
 mpmath):

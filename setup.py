@@ -1,5 +1,6 @@
 import os
 import platform
+import shutil
 import subprocess
 import sys
 
@@ -12,6 +13,9 @@ if platform.machine() in ('x86_64', 'AMD64'):
     ISA.update(avx2=['-march=x86-64-v3'], avx512=['-march=x86-64-v4', '-mprefer-vector-width=512'])
 elif sys.platform == 'darwin':
     ISA['generic'] = ['-mcpu=apple-m1']
+
+
+CUDA = [f'src/{s}' for s in ('cuda/seminumerical.cu', 'cuda/coulomb.cuh', 'pairs.h', 'isa.h', 'gridk.h', 'boys_tables.h')]
 
 
 class Build(build_ext):
@@ -36,6 +40,16 @@ class Build(build_ext):
         if any([p.wait() for p in procs]):
             raise RuntimeError('compilation failed')
         subprocess.check_call([cxx, '-shared', '-pthread', *objs, '-o', out])
+        self.cuda_sources(os.path.join(os.path.dirname(out), 'cuda', 'src'))
+
+    @staticmethod
+    def cuda_sources(to):
+        """What gridk.cuda compiles on the machine with the GPU."""
+        os.makedirs(to, exist_ok=True)
+        for f in CUDA:
+            shutil.copy(f, to)
+        for gen, name in (('gen_cuda', 'kernels_gpu.inc'), ('gen_j_cuda', 'kernels_j_gpu.inc')):
+            subprocess.check_call([sys.executable, f'tools/{gen}.py', os.path.join(to, name)])
 
 
 class Wheel(bdist_wheel):
@@ -46,4 +60,4 @@ class Wheel(bdist_wheel):
 sources = [f'src/{s}' for s in ('kernels.c', 'kernels_j.c', 'kernels_grad.c', 'driver.cc', 'coulomb.cc', 'gradient.cc')]
 headers = [f'src/{s}' for s in ('gridk.h', 'isa.h', 'simd.h', 'simd32.h', 'boys_tables.h', 'boys_tables32.h', 'boys_ops.h', 'pairs.h', 'coulomb.h', 'kernels.inc', 'kernels_j.inc',
                                  'kernels_grad.inc', 'kernels_jgrad.inc')]
-setup(packages=['gridk'], ext_modules=[Extension('gridk._gridk', sources, depends=headers)], cmdclass={'build_ext': Build, 'bdist_wheel': Wheel})
+setup(packages=['gridk', 'gridk.cuda'], ext_modules=[Extension('gridk._gridk', sources, depends=headers+CUDA)], cmdclass={'build_ext': Build, 'bdist_wheel': Wheel})
