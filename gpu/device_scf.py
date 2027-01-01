@@ -83,7 +83,7 @@ class Exchange:
 
     products = F32  # for those whose both sides are as long as the basis
 
-    def __init__(self, eng, basis, lib, s, group=8):
+    def __init__(self, eng, basis, lib, s, group=8, chunk=512):
         self.eng, self.lib, self.dev, self.h = eng, lib, basis.dev, lib.handle(eng)
         self.c2s, self.nc = torch.as_tensor(eng.c2s, device=self.dev), eng.c2s.shape[0]
         self.parts, self.wmax = [], np.empty(eng.nblk)
@@ -100,29 +100,31 @@ class Exchange:
             sg[ix[:, None], ix] += x.T @ (x*w[:, None])
             self.parts.append((b, e, x, w, ix, (x*w[:, None]).to(F32)))
         self.proj = (torch.linalg.solve(sg, s)+torch.eye(len(s), dtype=F64, device=self.dev))/2
-        self.F, self.G = (torch.zeros((eng.nblk, self.nc, BLK), dtype=F64, device=self.dev) for _ in range(2))
+        chunk = chunk if eng.nblk > 2*chunk else eng.nblk  # blocks that are in memory at once
+        self.chunks = [[p for p in self.parts if b <= p[0] < b+chunk] for b in range(0, eng.nblk, chunk)]
+        self.F, self.G = (torch.zeros((chunk, self.nc, BLK), dtype=F64, device=self.dev) for _ in range(2))
 
     def __call__(self, c, s, split, clock):
         """K for the density matrix 2 c c^T. s is the overlap if c is orthonormal, otherwise None."""
         T = self.products
-        left, right, psi = self.proj @ c, self.c2s @ c, []
-        for b, e, x, w, ix, _ in self.parts:
-            f = x @ left[ix]
-            psi.append(f)
-            self.F[b:e] = 2*(right.to(T) @ f.to(T).T).reshape(self.nc, e-b, BLK).transpose(0, 1)
-        self.G.zero_()
-        clock('K products')
-        self.lib.split = split
-        self.lib.run(self.h, self.eng.nblk, _ptr(self.eng.R), None, self.F.data_ptr(), self.G.data_ptr(), None, None, _ptr(self.wmax), self.eng.thr, 1)
-        clock('K integrals')
-        n = len(c)
+        left, right, n = self.proj @ c, self.c2s @ c, len(c)
+        r, self.lib.split = right.to(T), split
         a, a1, a2 = torch.zeros((n, self.nc), dtype=F64, device=self.dev), torch.zeros_like(c), torch.zeros_like(right)
-        for (b, e, x, w, ix, xw), f in zip(self.parts, psi):
-            g = self.G[b:e].transpose(0, 1).reshape(self.nc, -1)
-            a[ix] += (xw.T @ g.to(F32).T).to(F64)
-            wf = f*w[:, None]
-            a1[ix] += x.T @ ((g.to(T).T @ right.to(T)).to(F64)*w[:, None])
-            a2 += (g.to(T) @ wf.to(T)).to(F64)
+        for parts in self.chunks:
+            b0, b1, psi = parts[0][0], parts[-1][1], []
+            for b, e, x, w, ix, _ in parts:
+                f = x @ left[ix]
+                psi.append(f)
+                self.F[b-b0:e-b0] = 2*(r @ f.to(T).T).reshape(self.nc, e-b, BLK).transpose(0, 1)
+            self.G.zero_()
+            clock('K products')
+            self.lib.run(self.h, b1-b0, _ptr(self.eng.R[b0:b1]), None, self.F.data_ptr(), self.G.data_ptr(), None, None, _ptr(self.wmax[b0:b1]), self.eng.thr, 1)
+            clock('K integrals')
+            for (b, e, x, w, ix, xw), f in zip(parts, psi):
+                g = self.G[b-b0:e-b0].transpose(0, 1).reshape(self.nc, -1)
+                a[ix] += (xw.T @ g.to(F32).T).to(F64)
+                a1[ix] += x.T @ ((g.to(T).T @ r).to(F64)*w[:, None])
+                a2 += (g.to(T) @ (f*w[:, None]).to(T)).to(F64)
         k = self.proj.T @ (a @ self.c2s)
         k = (k+k.T)/2
         if s is not None:
