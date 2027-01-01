@@ -10,10 +10,12 @@ the same code runs without a GPU, to check values.
 import ctypes as ct
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import numpy as np
 import torch
 
+from pyscf.dft import gen_grid, radi
 from pyscf.df.addons import make_auxmol
 from pyscf.gto.mole import cart2sph
 
@@ -23,6 +25,37 @@ from device import Library
 
 P, I, D = ct.c_void_p, ct.c_int, ct.c_double
 F32, F64 = torch.float32, torch.float64
+
+
+@contextmanager
+def partition_on(dev):
+    """Within this, PySCF's grids get the weights of Becke's partition from the device."""
+    def weights(self, mol, tab=None, radii_adjust=None, atomic_radii=None, scheme=None, concat=True):
+        if radii_adjust is not radi.treutler_atomic_radii_adjust or scheme is not gen_grid.original_becke or not concat:
+            return before(self, mol, tab, radii_adjust, atomic_radii, scheme, concat)
+        at, n = mol.atom_coords(), mol.natm
+        f = radii_adjust(mol, atomic_radii)
+        shift = torch.as_tensor(np.array([[f(i, j, 0.) for j in range(n)] for i in range(n)], dtype=float), device=dev)
+        r, own = torch.as_tensor(at, device=dev), torch.eye(n, dtype=torch.bool, device=dev)
+        over = 1/(torch.cdist(r, r)+own)
+        coords, out = [], []
+        for i in range(n):
+            x, v = tab[mol.atom_symbol(i)]
+            coords.append(x+at[i])
+            for a in range(0, len(x), 2048):
+                d = torch.linalg.norm(torch.as_tensor(coords[-1][a:a+2048], device=dev)[:, None]-r, dim=-1)
+                g = (d[:, :, None]-d[:, None])*over
+                g = g+shift*(1-g*g)
+                for _ in range(3):
+                    g = (3-g*g)*g/2
+                p = torch.where(own, 1., (1-g)/2).prod(-1)
+                out.append(torch.as_tensor(v[a:a+2048], device=dev)*p[:, i]/p.sum(-1))
+        return np.vstack(coords), torch.cat(out).cpu().numpy()
+    before, gen_grid.Grids.get_partition = gen_grid.Grids.get_partition, weights
+    try:
+        yield
+    finally:
+        gen_grid.Grids.get_partition = before
 
 
 class Basis:
@@ -83,7 +116,7 @@ class Exchange:
 
     products = F32  # for those whose both sides are as long as the basis
 
-    def __init__(self, eng, basis, lib, s, group=8, chunk=512):
+    def __init__(self, eng, basis, lib, s, group=8):
         self.eng, self.lib, self.dev, self.h = eng, lib, basis.dev, lib.handle(eng)
         self.c2s, self.nc = torch.as_tensor(eng.c2s, device=self.dev), eng.c2s.shape[0]
         self.parts, self.wmax = [], np.empty(eng.nblk)
@@ -100,7 +133,7 @@ class Exchange:
             sg[ix[:, None], ix] += x.T @ (x*w[:, None])
             self.parts.append((b, e, x, w, ix, (x*w[:, None]).to(F32)))
         self.proj = (torch.linalg.solve(sg, s)+torch.eye(len(s), dtype=F64, device=self.dev))/2
-        chunk = chunk if eng.nblk > 2*chunk else eng.nblk  # blocks that are in memory at once
+        chunk = 256 if eng.nblk > 1024 else eng.nblk  # blocks that are in memory at once
         self.chunks = [[p for p in self.parts if b <= p[0] < b+chunk] for b in range(0, eng.nblk, chunk)]
         self.F, self.G = (torch.zeros((chunk, self.nc, BLK), dtype=F64, device=self.dev) for _ in range(2))
 
@@ -148,11 +181,15 @@ class Functional:
         self.dev, self.parts, order = basis.dev, [], []
         use = np.flatnonzero(grids.weights)
         b = _blocks(grids.coords[use])
-        for i in range(0, len(b), group):
-            g = use[np.concatenate(b[i:i+group])]
-            x, ix = basis(torch.as_tensor(grids.coords[g], device=self.dev), True)
-            self.parts.append((x.to(F32), torch.as_tensor(ix, device=self.dev), len(g)))
-            order.append(g)
+        for i in range(0, len(b), 4*group):
+            g = [use[np.concatenate(b[j:j+group])] for j in range(i, min(i+4*group, len(b)), group)]
+            order += g
+            x, ix = basis(torch.as_tensor(grids.coords[np.concatenate(g)], device=self.dev), True)
+            ix, at = torch.as_tensor(ix, device=self.dev), 0
+            for k in map(len, g):
+                keep = (x[:, at:at+k].abs().amax((0, 1)) > 1e-10).nonzero()[:, 0]
+                self.parts.append((x[:, at:at+k, keep].to(F32), ix[keep], k))
+                at += k
         self.w = torch.as_tensor(grids.weights[np.concatenate(order)], device=self.dev)
 
     def __call__(self, c, n, clock, exact=F32):
@@ -160,6 +197,7 @@ class Functional:
         for x, ix, _ in self.parts:
             f = x.to(exact) @ c[ix].to(exact)
             f = f.to(F64)
+            f[0] = x[0].to(F64) @ c[ix]
             r = 2*(f*f[0]).sum(-1)
             r[1:] *= 2
             rho.append(r)
@@ -244,7 +282,7 @@ def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, 
         lib.handle(eng)
         return eng
     nocc, enuc = mol.nelectron//2, mol.energy_nuc()
-    with ThreadPoolExecutor(3) as pool:  # on the CPU
+    with partition_on(dev), ThreadPoolExecutor(3) as pool:  # on the CPU
         grids, eng = pool.submit(mf.grids.build), pool.submit(pairs)
         coulomb = pool.submit(lambda: Coulomb(mol, make_auxmol(mol, df.auxbasis), lib, dev))
         s, h, d0 = to(mf.get_ovlp()), to(mf.get_hcore()), to(mf.get_init_guess(key='minao'))
