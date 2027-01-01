@@ -4,7 +4,7 @@ import subprocess
 import threading
 import time
 
-RUNS = ('ibuprofen --forces', 'imatinib --forces')  # of gpu.py
+RUNS = ('imatinib --forces', 'rapamycin --forces', 'trpcage --charge 1 --forces')  # of gpu.py
 OTHERS = ('ibuprofen df', 'ibuprofen direct', 'imatinib df', 'imatinib direct')  # of gpu4pyscf_run.py
 
 
@@ -31,6 +31,7 @@ cp src/cuda/* src/pairs.h src/isa.h src/gridk.h src/boys_tables.h gridk/cuda/src
 for a in RUNS:
     sh(f'PYTORCH_ALLOC_CONF=expandable_segments:True PYTHONPATH=g python g/bench/gpu.py {a}')
 if OTHERS:
-    sh('pip install -q gpu4pyscf-cuda13x cupy-cuda13x 2>&1 | tail -2; pip list 2>/dev/null | grep -i "cupy\\|pyscf"')
+    # the package for CUDA 13 has no code for a T4
+    sh('pip uninstall -q -y cupy-cuda13x; pip install -q gpu4pyscf-cuda12x==1.9.4 cutensor-cu12 "cupy-cuda12x[ctk]" 2>&1 | tail -2; pip list 2>/dev/null | grep -i "cupy\\|pyscf"')
 for a in OTHERS:
     sh(f'timeout 900 python g/bench/gpu4pyscf_run.py {a} --force')
