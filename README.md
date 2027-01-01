@@ -56,6 +56,7 @@ The gradient takes less time than the energy, see below.
 from gridk.cuda import cosx
 
 mf = cosx(mol.KS(xc='wb97x'))
+mf.conv_tol = 1e-6
 energy = mf.kernel()
 gradient = mf.nuc_grad_method().kernel()
 ```
@@ -93,8 +94,10 @@ cycles there and 15 on the T4, where its tensors took 10 GiB.
 - `grid_response = True` needs the CPU for all of the forces if the weights of the
   grid are not those of Becke or of Laqua, Kussmann and Ochsenfeld.
 - It runs on the first GPU. `CUDA_VISIBLE_DEVICES` chooses another.
-- `level`, `auxbasis` and `tol` are the same as below. With `conv_tol` below 1e-6
-  the last steps use more double precision and take longer.
+- `conv_tol = 1e-6` suits a GPU. Below that, and PySCF's default is 1e-9, the last
+  steps run in double precision: with 1e-8 the energy of imatinib took 332 s on
+  the T4 instead of 57 s.
+- `level`, `auxbasis` and `tol` are the same as below.
 - Dispersion corrections and effective core potentials work as in PySCF. Solvents,
   point charges, smearing, level shifts and other changes of the SCF are refused,
   before and after `cosx`. Callbacks are not called.
