@@ -35,7 +35,7 @@ def force(la, lb):
     t = gen_grad.kernel(la, lb, gen.search(gen_grad.orders(la, lb, False)))
     t = re.sub(r"static void .*?\{\n", "", t, count=1)
     t = re.sub(r"ST\(gR\+(\d)\*BLK\+g,LD\(gR\+\1\*BLK\+g\)\+f\1\);sP\1\+=w\*f\1;", r"gR[\1]+=f\1;sP\1+=f\1;", t).replace("w*mm*", "mm*")
-    t = re.sub(r"  \{const double a=HSUM\(sP(\d)\).*\n", r"  fA[\1*st]+=sP\1-sB\1;fB[\1*st]+=sB\1;\n", t).replace("b2[k]", "q->b2")
+    t = re.sub(r"  \{const real a=HSUM\(sP(\d)\).*\n", r"  fA[\1*st]+=sP\1-sB\1;fB[\1*st]+=sB\1;\n", t).replace("b2[k]", "q->b2")
     head = f"template<int OP,class T> DEV void g{la}{lb}(const Point<T>&r,int K,const Prim<T>*p,const T*AB,T m,const T*Fa,const T*Fb,T*Ga,T*Gb,T*gR,T*fA,T*fB,T sb,int st){{\n"
     return head+common(t)
 
