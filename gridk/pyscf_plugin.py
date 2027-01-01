@@ -127,6 +127,15 @@ class GridK(sgx.SGX):
         return vj, vk
 
 
+def _gridk(like, auxbasis, level, tol):
+    """A GridK object at one grid level, with the output and memory settings of like."""
+    df = GridK(like.mol, auxbasis)
+    df.verbose, df.stdout, df.max_memory, df.tol = like.verbose, like.stdout, like.max_memory, tol
+    df.grids_level_i = df.grids_level_f = level
+    df.optk = df.dfj = True
+    return df
+
+
 # modules whose SCF classes have no terms of their own in the gradient
 _PLAIN = {'pyscf.'+m for m in ('scf.hf', 'scf.uhf', 'scf.rohf', 'dft.rks', 'dft.uks', 'dft.roks',
                                'dft.rks_symm', 'dft.uks_symm', 'df.df_jk')}
@@ -148,12 +157,11 @@ class _TwoGrids:
     Energy and Fock matrix stay consistent, and the error is of second order in D - D0."""
 
     def __init__(self, mf):
-        fine = mf.with_df
-        df = GridK(fine.mol, fine._auxbasis)
-        df.verbose, df.stdout, df.max_memory, df.tol, df.fit_ovlp = fine.verbose, fine.stdout, fine.max_memory, fine.tol, fine.fit_ovlp
-        df.grids_level_i = df.grids_level_f = 0
-        df.optk = df.dfj = True
-        self.grids = {'with_df': fine if fine.grids_level_f == 0 else df}
+        df = mf.with_df
+        self.grids = {'with_df': df}
+        if df.grids_level_f > 0:
+            self.grids['with_df'] = _gridk(df, df._auxbasis, 0, df.tol)
+            self.grids['with_df'].fit_ovlp = df.fit_ovlp
         for name in ('grids', 'nlcgrids') if isinstance(mf, scf.hf.KohnShamDFT) else ():
             g = self.grids[name] = getattr(mf, name)
             if g.level > 0 or g.atom_grid:
@@ -167,9 +175,9 @@ class _TwoGrids:
         self.gradient0 = None          # gradient at D0
 
     def veff(self, mf, mol, dm, hermi):
-        fine, df = mf.with_df, self.grids['with_df']
-        if fine is not df and fine._can_fit():
-            df._coulomb, df.auxmol = fine._coulomb, fine.auxmol
+        df, coarse_df = mf.with_df, self.grids['with_df']
+        if df is not coarse_df and df._can_fit():
+            coarse_df._coulomb, coarse_df.auxmol = df._coulomb, df.auxmol
         with lib.temporary_env(mf, **self.grids):
             coarse = mf._full_veff(mol, dm, hermi=hermi)
         self.last_is_fine, self.fine_next = self.fine_next, False
@@ -180,9 +188,9 @@ class _TwoGrids:
             return fine
         if self.correction is None:
             return coarse
-        df, d0, e0 = self.correction
-        veff = lib.tag_array(np.asarray(coarse)+df, **coarse.__dict__)
-        veff.shift = e0 + np.vdot(df, dm-d0) + _energy(coarse, dm) - _energy(veff, dm)
+        f0, d0, e0 = self.correction
+        veff = lib.tag_array(np.asarray(coarse)+f0, **coarse.__dict__)
+        veff.shift = e0 + np.vdot(f0, dm-d0) + _energy(coarse, dm) - _energy(veff, dm)
         return veff
 
     def converged(self, mf, envs):
@@ -214,23 +222,38 @@ def _energy(veff, dm):
 
 class _GridKSCF:
     __name_mixin__ = 'GridK'
-    _keys = {'two_grids'}
+    _keys = {'two_grids', 'check_convergence'}
     _two = None  # state of the running SCF
 
     def scf(self, dm0=None, **kwargs):
-        # a test of convergence from elsewhere, such as that of smearing, would end the SCF on the coarse grids
-        two = _TwoGrids(self) if self.two_grids and self.max_cycle > 0 and self.check_convergence is None else None
+        # A test of convergence from elsewhere, such as that of smearing, would end the SCF on the coarse grids,
+        # and PySCF's own change of the grid level needs the steps in its order.
+        two = None
+        if (self.two_grids and self.max_cycle > 0 and self.check_convergence is None
+                and self.with_df.grids_level_i == self.with_df.grids_level_f):
+            two = _TwoGrids(self)
         if two is None or not two.useful:
             return super().scf(dm0, **kwargs)
-        with lib.temporary_env(self, _two=two, check_convergence=lambda envs: two.converged(self, envs)):
+        callback = self.callback
+
+        def call(envs):  # what it computes is not a step of the SCF
+            with lib.temporary_env(self, _two=None):
+                callback(envs)
+        with lib.temporary_env(self, _two=two, check_convergence=lambda envs: two.converged(self, envs),
+                               callback=call if callable(callback) else None):
             super().scf(dm0, **kwargs)
         if two.failed:
             super().scf(self.make_rdm1(), **kwargs)
-        elif not two.last_is_fine:     # out of cycles: no energy of other grids than those asked for
-            self.e_tot = self.energy_tot(self.make_rdm1())
         return self.e_tot
 
     kernel = lib.alias(scf, alias_name='kernel')
+
+    def _finalize(self):
+        two = self._two
+        if two is not None and not self.converged and not two.last_is_fine:
+            with lib.temporary_env(self, _two=None):  # out of cycles: an energy of the grids asked for
+                self.e_tot = self.energy_tot(self.make_rdm1())
+        return super()._finalize()
 
     def get_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
         if self._two is None:
@@ -261,6 +284,9 @@ class _GridKSCF:
         mf = lib.view(self, lib.drop_class(self.__class__, _GridKSCF)).undo_sgx()
         if isinstance(mf, scf.hf.KohnShamDFT):
             mf._numint = xc.replace(mf._numint, xc.NumInt, dft.numint.NumInt)
+        del mf.two_grids
+        if mf.check_convergence is None:  # left by scf(); PySCF would warn about it
+            mf.__dict__.pop('check_convergence', None)
         return mf
 
     def newton(self):
@@ -289,16 +315,12 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9, two_grids=True):
     if isinstance(mf, (ghf.GHF, dhf.DHF, _CIAH_SOSCF)):
         raise NotImplementedError('gridk supports restricted and unrestricted SCF without newton()')
     mf = sgx.sgx_fit(mf, auxbasis=auxbasis, pjs=True)
-    old = mf.with_df
-    df = GridK(old.mol, old._auxbasis)
-    df.verbose, df.stdout, df.max_memory, df.tol = mf.verbose, mf.stdout, mf.max_memory, tol
-    df.grids_level_i = df.grids_level_f = level
-    df.optk = df.dfj = True
-    mf.with_df = df
-    # Full builds: with increments, the dropped terms of successive steps add up and slow convergence.
+    mf.with_df = _gridk(mf, mf.with_df._auxbasis, level, tol)
+    mf.two_grids = two_grids
     if isinstance(mf, scf.hf.KohnShamDFT):
         mf._numint = xc.replace(mf._numint, dft.numint.NumInt, xc.NumInt)
-    mf.rebuild_nsteps, mf.two_grids = 1, two_grids
+    # Full builds: with increments, the dropped terms of successive steps add up and slow convergence.
+    mf.rebuild_nsteps = 1
     if isinstance(mf, _GridKSCF):
         return mf
     mixin = _GridKKS if isinstance(mf, scf.hf.KohnShamDFT) else _GridKSCF
