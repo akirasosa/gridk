@@ -81,7 +81,10 @@ class _OnGPU:
         return super().reset(mol)
 
     def undo_sgx(self):
-        return lib.view(self, lib.drop_class(type(self), _OnGPU)).undo_sgx()
+        mf = lib.view(self, lib.drop_class(type(self), _OnGPU)).undo_sgx()
+        for k in ('_gpu', '_solution', 'device', 'gpu_memory'):
+            mf.__dict__.pop(k, None)
+        return mf
 
     def nuc_grad_method(self):
         g = super().nuc_grad_method()
@@ -108,6 +111,8 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9, device='cuda', gpu_memory=None):
 
     level, auxbasis and tol are those of gridk.cosx. gpu_memory: GiB to use at most, as far as tables can be computed
     again instead of kept. device='cpu' runs the same code without a GPU, for tests."""
+    if isinstance(mf, _OnGPU):
+        raise NotImplementedError('the object is one for the GPU already; change it, or start from undo_sgx()')
     _check(mf)
     new = _cosx(mf, level, auxbasis, tol, two_grids=False)
     new = lib.set_class(new, (_OnGPU, type(new)))

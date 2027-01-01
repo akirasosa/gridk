@@ -1,8 +1,8 @@
 """SCF on one GPU in mixed precision.
 
-Products with the occupied orbitals run in double precision. Products of whole matrices run in single precision, and
-their action on the occupied orbitals, which is all that the energy and the orbital gradient see, is then replaced by
-the one in double precision. What stays in single precision touches pairs of empty orbitals only.
+Products over grid points run in single precision. The action of K on the occupied orbitals, which is all that the energy
+and the orbital gradient see, is summed on its own with smaller errors. Products that nearly dependent functions make
+sensitive to rounding run in double precision, and so does everything at the end if the tolerance is below 1e-6 Hartree.
 
 Every density matrix is factor*sum_s c_s c_s^T with the occupied orbitals c_s of each spin; closed shells are one spin
 with the factor 2. With device 'cpu' the same code runs without a GPU, to check values.
@@ -371,7 +371,7 @@ class Device:
         j, last_d, last, ready, g, start = 0, 0, None, False, None, time.time()
         exact = False
         for it in range(1, cycles+2):
-            if conv < 1e-7 and g is not None and g < 1e-3 or exact:  # a tolerance below the errors of single precision, and of adding up changes of J
+            if conv < 1e-6 and g is not None and g < 1e-3 or exact:  # a tolerance below the errors of single precision, and of adding up changes of J
                 exact, j, last_d = True, 0, 0
             d = self.factor*sum(c @ c.T for c in cs)
             j = j+self.coulomb(d-last_d, j_split, clock)

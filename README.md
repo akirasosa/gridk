@@ -68,15 +68,15 @@ TABLE
 - It needs PyTorch (`pip install 'gridk[cuda]'`) and `nvcc` from the CUDA
   toolkit. The kernels are compiled on first use, which takes one to two minutes,
   and kept in `~/.cache/gridk`. `NVCC` and `GRIDK_CACHE` change the two paths.
-- RHF, UHF, RKS and UKS with basis functions up to f and fitting functions up to h. All functionals of PySCF
-  without non-local correlation work. Closed shells with ωB97X are fastest,
-  because the others are evaluated by libxc on the CPU.
+- RHF, UHF, RKS and UKS with basis functions up to f and fitting functions up to
+  h. All functionals of PySCF without non-local correlation work. Closed shells
+  with ωB97X are fastest, because the others are evaluated by libxc on the CPU.
 - Memory grows with the square of the basis size. Tables of basis functions are
   kept while there is room and computed again otherwise. `gpu_memory=12` makes
   the tables stop at 12 GiB. The matrices themselves can need more.
 - It runs on the first GPU. `CUDA_VISIBLE_DEVICES` chooses another.
-- `level`, `auxbasis` and `tol` are the same as below. With `conv_tol` below 1e-7
-  the last steps use more double precision.
+- `level`, `auxbasis` and `tol` are the same as below. With `conv_tol` below 1e-6
+  the last steps use more double precision and take longer.
 - Dispersion corrections and effective core potentials work as in PySCF. Solvents,
   point charges, smearing, level shifts and other changes of the SCF are refused,
   before and after `cosx`. Callbacks are not called.
