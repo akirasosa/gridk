@@ -63,7 +63,13 @@ gradient = mf.nuc_grad_method().kernel()
 The whole SCF and the forces then run on one GPU. Most of the work is in single
 precision, so cards that are slow in double precision are useful too.
 
-TABLE
+ωB97X/def2-TZVPD with the settings of the first table, on a Tesla T4:
+
+| Molecule | Atoms | Basis functions | Energy | Forces | Memory for tensors |
+|---|---|---|---|---|---|
+| Ibuprofen | 33 | 723 | 11 s | 9 s | 1.7 GiB |
+| Imatinib | 68 | 1651 | 52 s | 26 s | 4.2 GiB |
+| Rapamycin | 144 | 3155 | 5.6 min | 1.6 min | 11 GiB |
 
 - It needs PyTorch (`pip install 'gridk[cuda]'`) and `nvcc` from the CUDA
   toolkit. The kernels are compiled on first use, which takes one to two minutes,
