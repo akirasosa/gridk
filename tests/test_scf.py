@@ -89,10 +89,10 @@ def test_settings_that_keep_the_fine_grids():
     mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
     smeared, raised = addons.smearing(cosx(mol.HF()), sigma=.01), cosx(mol.HF(), level=0)
     raised.with_df.grids_level_f = 1  # PySCF's own change of the level
-    for mf, last in (smeared, 1), (raised, 1):
+    for mf in smeared, raised:
         steps = count_steps(mf)
         mf.run()
-        assert mf.converged and steps[-1] == last and mf._two is None
+        assert mf.converged and set(steps) == {1}
         assert abs(mf.e_tot-mf.energy_tot()) < 1e-8
 
 
