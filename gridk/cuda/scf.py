@@ -80,7 +80,6 @@ class Exchange:
             sg[ix[:, None], ix] += x.T @ (x*w[i][:, None])
         self.chol = torch.linalg.cholesky(sg).cpu()  # for the forces
         self.proj = (torch.cholesky_solve(s, self.chol.to(self.dev))+torch.eye(len(s), dtype=F64, device=self.dev))/2
-        self.proj32 = self.proj.to(F32)
 
     def buffers(self):
         make_room(self.dev, self.chunk*20*BLK*self.nc)
@@ -115,7 +114,7 @@ class Exchange:
                 a1[ix] += x.T @ ((g.T @ r).to(F64)*w)
                 a2 += (g @ (f*w).to(T)).to(F64)
         k = (self.c2s[1] @ a.T).T
-        k = ((self.proj32 if T == F32 else self.proj).T @ k.to(T)).to(F64)
+        k = self.proj.T @ k  # in double precision: nearly dependent functions make its errors large
         k = (k+k.T)/2
         if s is not None:
             k = symmetric_action(k, (self.proj.T @ a1+self.c2s[1] @ a2)/2, c, s)
@@ -250,7 +249,7 @@ class Orbitals:
     def lowest(self, f, n, steps=2):
         if self.x.shape[1] < self.small or n == 0:
             return self.all(f)[1][:, :n].contiguous()
-        e, u = torch.linalg.eigh(self.x32.T @ f.to(F32) @ self.x32)
+        e, u = torch.linalg.eigh((self.x.T @ f @ self.x).to(F32))  # x is large for nearly dependent functions
         v = self.x32 @ u
         c = self.orthonormal(v[:, :n].to(F64))
         gap = (e[n:, None]-e[None, :n]).clamp(min=.05)

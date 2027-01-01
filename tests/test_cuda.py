@@ -69,9 +69,17 @@ def test_orbitals_from_single_precision(monkeypatch):
     """They are as good as those from double precision."""
     monkeypatch.setattr(scf.Orbitals, 'small', 0)
     a, b = torch.as_tensor(np.random.default_rng(0).normal(size=(2, 40, 40)))
-    o, f = scf.Orbitals(a @ a.T+torch.eye(40)), (b+b.T)*20
+    q, d = torch.linalg.qr(a)[0], torch.logspace(-5.9, 1, 40, dtype=torch.float64)  # some functions are nearly dependent
+    o, f = scf.Orbitals(q*d @ q.T), q*d.sqrt() @ (b+b.T) @ (q*d.sqrt()).T
     c, ref = o.lowest(f, 7), o.all(f)[1][:, :7]
-    assert abs(c @ c.T-ref @ ref.T).max() < 1e-10
+    assert abs((c.T @ o.s @ ref).norm()**2-7) < 1e-9
+
+
+def test_nearly_dependent_functions():
+    """They make rounding errors large, which in big molecules can pull an empty orbital below the occupied ones."""
+    ref, mf = pair('hf', basis='def2-tzvpd', atom='; '.join(f'H 0 {.3*(i%2)} {.45*i}' for i in range(8)), conv=1e-6)
+    ref.kernel(), mf.kernel()
+    assert abs(mf.mo_energy-ref.mo_energy).max() < .01
 
 
 @pytest.mark.parametrize('scheme', [original_becke, becke_lko])
