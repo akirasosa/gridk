@@ -63,14 +63,20 @@ gradient = mf.nuc_grad_method().kernel()
 The whole SCF and the forces then run on one GPU. Most of the work is in single
 precision, so cards that are slow in double precision are useful too.
 
-ωB97X/def2-TZVPD with the settings of the first table, on a Tesla T4:
+ωB97X/def2-TZVPD with the settings of the first table, energy + forces:
 
-| Molecule | Atoms | Basis functions | Energy | Forces | Memory for tensors |
-|---|---|---|---|---|---|
-| Ibuprofen | 33 | 723 | 11 s | 8 s | 1.7 GiB |
-| Imatinib | 68 | 1651 | 56 s | 26 s | 4.2 GiB |
-| Rapamycin | 144 | 3155 | 6.0 min | 1.6 min | 11 GiB |
-| Trp-cage | 304 | 7135 | 63 min | 9.5 min | 10 GiB |
+| Molecule | Atoms | Basis functions | gridk, T4 | gridk, L4 | GPU4PySCF with density fitting, L4 | GPU4PySCF, L4 |
+|---|---|---|---|---|---|---|
+| Ibuprofen | 33 | 723 | 11 + 8 s | 8 + 8 s | 17 + 10 s | 224 + 206 s |
+| Imatinib | 68 | 1651 | 56 + 26 s | 35 + 20 s | 326 + 85 s | 22 + 17 min |
+| Rapamycin | 144 | 3155 | 6.0 + 1.6 min | 3.5 + 1.0 min | out of memory | 22 min for one cycle |
+| Trp-cage | 304 | 7135 | 63 + 9.5 min | 53 + 5.4 min | not run | not run |
+
+GPU4PySCF is version 1.9.4. Density fitting keeps its integrals in the memory of
+the host, which was 64 GB. The energies of the three methods differ by less than
+1 mHartree. The T4 and the L4 are slow in double precision; on other cards
+GPU4PySCF, which uses more of it, compares better. The tensors of gridk took 1.7,
+4.3, 11 and 17 GiB on the L4, and 10 GiB for Trp-cage on the T4.
 
 - It needs PyTorch (`pip install 'gridk[cuda]'`) and `nvcc` from the CUDA
   toolkit. The kernels are compiled on first use, which takes one to two minutes,
