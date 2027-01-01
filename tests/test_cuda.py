@@ -1,4 +1,5 @@
 """gridk.cuda without a GPU: the same code on the CPU against the rest of gridk, whose values are tested elsewhere."""
+import os
 import shutil
 import sys
 
@@ -21,7 +22,8 @@ XYZ = 'O 0 0 0; C 0 .2 1.2; H .9 .3 1.8; H -.9 .3 1.8'
 @pytest.fixture(autouse=True, scope='module')
 def _library(tmp_path_factory):
     with pytest.MonkeyPatch.context() as m:
-        m.setenv('GRIDK_CACHE', str(tmp_path_factory.mktemp('cache')))
+        if 'GRIDK_CACHE' not in os.environ:
+            m.setenv('GRIDK_CACHE', str(tmp_path_factory.mktemp('cache')))
         yield
 
 
@@ -36,11 +38,10 @@ def pair(xc, spin=0, basis='def2-svp', atom=XYZ, conv=1e-11):
         yield make(mf, level=0, **options)
 
 
-# Every operator, kind of functional and number of spins. TZVPD brings f functions, and iodine h functions for fitting
+# With and without range separation, and both numbers of spins. TZVPD brings f functions, and iodine h functions for fitting
 # and a pseudopotential.
 @pytest.mark.parametrize('xc,spin,basis,atom', [
-    ('wb97x', 0, 'def2-tzvpd', 'O 0 0 0; H 0 .76 .59; H 0 -.76 .59'), ('m062x', 1, 'def2-svp', XYZ), ('hf', 0, 'def2-svp', 'H 0 0 0; I .1 .2 1.6'),
-    ('pbe', 0, 'def2-svp', XYZ)])
+    ('wb97x', 0, 'def2-tzvpd', 'O 0 0 0; H 0 .76 .59; H 0 -.76 .59'), ('m062x', 1, 'def2-svp', XYZ), ('hf', 0, 'def2-svp', 'H 0 0 0; I .1 .2 1.6')])
 def test_energy_and_forces(xc, spin, basis, atom):
     ref, mf = pair(xc, spin, basis, atom)
     assert abs(mf.kernel()-ref.kernel()) < 1e-7 and mf.converged
@@ -83,6 +84,7 @@ def test_dispersion():
 
 
 def test_scanner_follows_the_geometry():
+    """Also a functional without exact exchange."""
     _, mf = pair('pbe')
     scan = mf.nuc_grad_method().as_scanner()
     scan(mf.mol)
