@@ -315,7 +315,8 @@ void *gpu_create(void *pairs, int nsh, const int *l, const int *loc, int nc) {
   auto d = convert<double>(S); auto f = convert<float>(S);
   c->pd = up(d.data(), d.size()); c->pf = up(f.data(), f.size()); c->oloc = up(loc, nsh); c->nf = up(nf.data(), nsh);
   for (int k = 0; k <= LMAX; k++) { c->n[k] = int(ls[k].size()); c->loc[k] = up(lo[k].data(), lo[k].size()); c->sh[k] = up(ls[k].data(), ls[k].size()); }
-  constexpr int NL = 2 * LMAX + JAUX + 1; std::vector<double> bd(NL * NT * 8); std::vector<float> bf(NL * NT * 5);
+  constexpr int NL = 2 * LMAX + JAUX + 2;  // the forces of J need one more
+  std::vector<double> bd(NL * NT * 8); std::vector<float> bf(NL * NT * 5);
   for (int L = 0; L < NL; L++) for (int i = 0; i < NT; i++) { memcpy(&bd[(L * NT + i) * 8], boysrow[L][i], 64); shorten(boysrow[L][i], &bf[(L * NT + i) * 5]); }
 #ifdef __CUDACC__
   tables<<<1, 1>>>(up(bf.data(), bf.size()), up(bd.data(), bd.size()), up(expgrid, NT)); finish();

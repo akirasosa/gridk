@@ -11,8 +11,8 @@ template <class T> DEV void boys_j(int L, T p, T q, T r2, T *B) {
 }
 #include "kernels_j_gpu.inc"
 
-struct JPrim { double P[3], PA[3], PB[3], p, pref, amp; int pair; };
-struct JPair { int oa, ob, off, K; double factor; };
+struct JPrim { double P[3], PA[3], PB[3], p, pref, amp, alpha; int pair; };
+struct JPair { int oa, ob, off, K; double factor; int sa, sb; };
 struct JAux { double Q[3], q; };
 constexpr int RUN = 256, SUM = 32;  // pairs of one run, and single-precision terms of one sum
 
@@ -84,6 +84,33 @@ template <int LA, int LB> struct Gather {
       J[size_t(s.oa + a) * nc + s.ob + b] = J[size_t(s.ob + b) * nc + s.oa + a] = v[a * NB + b];
   }
 };
+// Derivatives by the two centres of a pair, from the Hermite potential of one degree more.
+template <int LA, int LB> struct Pull {
+  const int *list; const JPair *pair; const JPrim *prim; const double *D, *V; double *fo; int nc;
+  DEV void operator()(long long i) const {
+    const JPrim &u = prim[list[i]]; const JPair &s = pair[u.pair]; const double *v = V + size_t(list[i]) * nherm(LA + LB + 1);
+    const Expansion<LA + 1, LB> E(u); const double f = s.factor * u.pref; double fa[3] = {0, 0, 0}, fp[3] = {0, 0, 0};
+    for (int ax = LA, a = 0; ax >= 0; ax--) for (int ay = LA - ax; ay >= 0; ay--, a++) for (int bx = LB, b = 0; bx >= 0; bx--) for (int by = LB - bx; by >= 0; by--, b++) {
+      const int p[3] = {ax, ay, LA - ax - ay}, q[3] = {bx, by, LB - bx - by}; const double d = f * D[size_t(s.oa + a) * nc + s.ob + b];
+      // sum over t of the coefficients of x^p (x-A) times x^q (x-B), times the potential of degree t + e
+      auto sum = [&](int p0, int p1, int p2, int e0, int e1, int e2) {
+        double r = 0;
+        for (int j = 0; j <= p0 + q[0]; j++) for (int k = 0; k <= p1 + q[1]; k++) {
+          const double xy = E.e[0][p0][q[0]][j] * E.e[1][p1][q[1]][k];
+          for (int l = 0; l <= p2 + q[2]; l++) r += xy * E.e[2][p2][q[2]][l] * v[hermite(j + e0, k + e1, l + e2)];
+        }
+        return r;
+      };
+      for (int x = 0; x < 3; x++) {
+        const int ex = x == 0, ey = x == 1, ez = x == 2;
+        fp[x] += d * sum(p[0], p[1], p[2], ex, ey, ez);
+        fa[x] += d * 2 * u.alpha * sum(p[0] + ex, p[1] + ey, p[2] + ez, 0, 0, 0);
+        if (p[x]) fa[x] -= d * p[x] * sum(p[0] - ex, p[1] - ey, p[2] - ez, 0, 0, 0);
+      }
+    }
+    for (int x = 0; x < 3; x++) { add(fo + 3 * s.sa + x, fa[x]); add(fo + 3 * s.sb + x, fp[x] - fa[x]); }
+  }
+};
 template <int L, int A, class T> struct Density {
   const int *list; const JPrim *prim; const double *H; const JAux *aux; int n, naux; double *d;
   DEV void operator()(long long i) const {  // threads of a CUDA block: one run of pairs, neighbouring fitting functions
@@ -122,14 +149,15 @@ template <int L, int A, class T> struct Potential {
 };
 
 struct JContext {
-  int nc, naux, nc2[NCLS]; JPair *pair[NCLS]; JPrim *prim[NCLS]; int np[NCLS], nprim[NCLS]; std::vector<double> amp[NCLS]; std::vector<char> large[NCLS];
-  JAux *aux[JAUX + 1]; int na[JAUX + 1]; std::vector<double> w[JAUX + 1]; std::vector<int> loc[JAUX + 1];
+  int nc, naux, nc2[NCLS]; JPair *pair[NCLS]; JPrim *prim[NCLS]; int np[NCLS], nprim[NCLS]; std::vector<double> amp[NCLS], slope[NCLS]; std::vector<char> large[2][NCLS];  // [forces]
+  JAux *aux[JAUX + 1]; int na[JAUX + 1]; std::vector<double> w[JAUX + 1]; std::vector<int> loc[JAUX + 1], shell[JAUX + 1];
 };
 template <int LA, int LB, class T> void attract(const JContext &c, int k, const int *list, int n, double *H, double *const *d, double *const *cp, double *V) {
   auto one = [&](auto I) {
     constexpr int A = decltype(I)::value;
     if (!c.na[A] || !n) return;
-    if (V) each(Potential<LA + LB, A, T>{list, c.prim[k], V, c.aux[A], c.na[A], cp[A]}, n);
+    if constexpr (LA > LMAX || LA + LB > 2 * LMAX) each(Potential<LA + LB, A, T>{list, c.prim[k], V, c.aux[A], c.na[A], cp[A]}, n);
+    else if (V) each(Potential<LA + LB, A, T>{list, c.prim[k], V, c.aux[A], c.na[A], cp[A]}, n);
     else each(Density<LA + LB, A, T>{list, c.prim[k], H, c.aux[A], n, c.na[A], d[A]}, (long long)((n + RUN - 1) / RUN) * ((c.na[A] + BLK - 1) / BLK * BLK));
   };
   one(std::integral_constant<int, 0>()); one(std::integral_constant<int, 1>()); one(std::integral_constant<int, 2>());
@@ -149,14 +177,36 @@ template <int LA, int LB> void j_class(const JContext &c, int k, const double *D
   if (D) {
     double *bound = take<double>(n); std::vector<double> b(n);
     each(Spread<LA, LB>{c.pair[k], c.prim[k], D, c.nc, H, bound}, n); down(b.data(), bound, n); drop(bound);
-    list = sorted(b.data(), c.large[k].data(), 1., n, thr, split, nd, ns);
+    list = sorted(b.data(), c.large[0][k].data(), 1., n, thr, split, nd, ns);
     attract<LA, LB, double>(c, k, list, nd, H, d, nullptr, nullptr); attract<LA, LB, float>(c, k, list + nd, ns, H, d, nullptr, nullptr);
   } else {
-    clear(H, size_t(n) * nherm(LA + LB)); list = sorted(c.amp[k].data(), c.large[k].data(), cmax, n, thr, split, nd, ns);
+    clear(H, size_t(n) * nherm(LA + LB)); list = sorted(c.amp[k].data(), c.large[0][k].data(), cmax, n, thr, split, nd, ns);
     attract<LA, LB, double>(c, k, list, nd, nullptr, nullptr, cp, H); attract<LA, LB, float>(c, k, list + nd, ns, nullptr, nullptr, cp, H);
     each(Gather<LA, LB>{c.pair[k], c.prim[k], H, J, c.nc}, c.np[k]);
   }
   count[0] += nd; count[1] += ns; drop(H); drop(list);
+}
+template <int LA, int LB> void j_force(const JContext &c, const double *D, double *const *d, double *const *cp, double *fo, double thr, double split, long long *count) {
+  constexpr int k = LA * (LA + 1) / 2 + LB, L = LA + LB; const int n = c.nprim[k]; int nd, ns;
+  if (!n) return;
+  double *H = take<double>(size_t(n) * nherm(L)), *bound = take<double>(n); std::vector<double> b(n);
+  each(Spread<LA, LB>{c.pair[k], c.prim[k], D, c.nc, H, bound}, n); down(b.data(), bound, n); drop(bound);
+  for (int i = 0; i < n; i++) b[i] *= c.slope[k][i];
+  int *list = sorted(b.data(), c.large[1][k].data(), 1., n, thr, split, nd, ns);
+  auto pass = [&](auto zero, int *list, int n) {
+    using T = decltype(zero);
+    auto one = [&](auto I) {
+      constexpr int A = decltype(I)::value;
+      if (c.na[A] && n) each(Density<L, A + 1, T>{list, c.prim[k], H, c.aux[A], n, c.na[A], d[A]}, (long long)((n + RUN - 1) / RUN) * ((c.na[A] + BLK - 1) / BLK * BLK));
+    };
+    one(std::integral_constant<int, 0>()); one(std::integral_constant<int, 1>()); one(std::integral_constant<int, 2>());
+    one(std::integral_constant<int, 3>()); one(std::integral_constant<int, 4>());
+  };
+  pass(0., list, nd); pass(0.f, list + nd, ns); finish(); drop(H);
+  double *V = take<double>(size_t(n) * nherm(L + 1)); clear(V, size_t(n) * nherm(L + 1));
+  attract<LA + 1, LB, double>(c, k, list, nd, nullptr, nullptr, cp, V); attract<LA + 1, LB, float>(c, k, list + nd, ns, nullptr, nullptr, cp, V);
+  each(Pull<LA, LB>{list, c.pair[k], c.prim[k], D, V, fo, c.nc}, nd + ns); finish();
+  count[0] += nd; count[1] += ns; drop(V); drop(list);
 }
 void j_all(const JContext &c, const double *D, double *const *d, double *const *cp, double cmax, double *J, double thr, double split, long long *n) {
 #define J_CLASS(LA, LB) j_class<LA, LB>(c, LA * (LA + 1) / 2 + LB, D, d, cp, cmax, J, thr, split, n);
@@ -172,16 +222,16 @@ void *gpu_j_create(int nc, int nsh, const int *l, const int *loc, const int *ptr
   for (int i = 0; i < nsh; i++) for (int j = 0; j < nsh; j++) {
     if (l[i] < l[j] || (l[i] == l[j] && i < j)) continue;
     const int k = l[i] * (l[i] + 1) / 2 + l[j]; const double *A = xyz + 3 * i, *B = xyz + 3 * j; double r2 = 0;
-    JPair s{loc[i], loc[j], int(prim[k].size()), 0, i == j ? 1. : 2.};
+    JPair s{loc[i], loc[j], int(prim[k].size()), 0, i == j ? 1. : 2., i, j};
     for (int d = 0; d < 3; d++) r2 += (A[d] - B[d]) * (A[d] - B[d]);
     for (int x = ptr[i]; x < ptr[i + 1]; x++) for (int y = ptr[j]; y < ptr[j + 1]; y++) {
-      JPrim u; u.p = ex[x] + ex[y]; u.pref = std::exp(-ex[x] * ex[y] / u.p * r2) * co[x] * co[y]; u.pair = int(pair[k].size()); double da = 0, db = 0;
+      JPrim u; u.p = ex[x] + ex[y]; u.pref = std::exp(-ex[x] * ex[y] / u.p * r2) * co[x] * co[y]; u.alpha = ex[x]; u.pair = int(pair[k].size()); double da = 0, db = 0;
       for (int d = 0; d < 3; d++) {
         u.P[d] = (ex[x] * A[d] + ex[y] * B[d]) / u.p; u.PA[d] = u.P[d] - A[d]; u.PB[d] = u.P[d] - B[d]; da += u.PA[d] * u.PA[d]; db += u.PB[d] * u.PB[d];
       }
       const double w = std::sqrt((l[i] + l[j] + 1) / (2 * u.p));
       u.amp = 2 * M_PI / u.p * std::fabs(u.pref) * std::pow(std::sqrt(da) + w, l[i]) * std::pow(std::sqrt(db) + w, l[j]);
-      if (u.amp >= cutoff) { prim[k].push_back(u); c->amp[k].push_back(u.amp); }
+      if (u.amp >= cutoff) { prim[k].push_back(u); c->amp[k].push_back(u.amp); c->slope[k].push_back(std::max(1., std::sqrt(u.p))); }
     }
     s.K = int(prim[k].size()) - s.off;
     if (s.K) pair[k].push_back(s);
@@ -190,7 +240,7 @@ void *gpu_j_create(int nc, int nsh, const int *l, const int *loc, const int *ptr
   for (int k = 0; k <= JAUX; k++) {
     std::vector<JAux> a;
     for (int i = 0; i < nax; i++) if (al[i] == k) for (int x = aptr[i]; x < aptr[i + 1]; x++) {
-      a.push_back({{axyz[3 * i], axyz[3 * i + 1], axyz[3 * i + 2]}, aex[x]}); c->loc[k].push_back(aloc[i]);
+      a.push_back({{axyz[3 * i], axyz[3 * i + 1], axyz[3 * i + 2]}, aex[x]}); c->loc[k].push_back(aloc[i]); c->shell[k].push_back(i);
       c->w[k].push_back(2 * std::pow(M_PI, 2.5) / aex[x] * aco[x] / std::pow(-2 * aex[x], k));
     }
     c->na[k] = int(a.size()); c->aux[k] = up(a.data(), a.size());
@@ -199,9 +249,9 @@ void *gpu_j_create(int nc, int nsh, const int *l, const int *loc, const int *ptr
   for (int i = 0; i < nax; i++) for (int x = aptr[i]; x < aptr[i + 1] && al[i] <= JAUX; x++) qmax[al[i]] = std::max(qmax[al[i]], aex[x]);
   // The Boys functions carry a factor (2 p q / (p + q))^L, which can leave the range of float.
   for (int la = 0, k = 0; la <= LMAX; la++) for (int lb = 0; lb <= la; lb++, k++) for (const JPrim &u : prim[k]) {
-    double m = 0;
-    for (int A = 0; A <= JAUX; A++) m = std::max(m, (la + lb + A) * std::log10(2 * u.p * qmax[A] / (u.p + qmax[A]) + 1));
-    c->large[k].push_back(m > 30);
+    double m[2] = {0, 0};
+    for (int gr = 0; gr < 2; gr++) for (int A = 0; A <= JAUX; A++) m[gr] = std::max(m[gr], (la + lb + A + gr) * std::log10(2 * u.p * qmax[A] / (u.p + qmax[A]) + 1));
+    for (int gr = 0; gr < 2; gr++) c->large[gr][k].push_back(m[gr] > 30);
   }
   for (int i = 0; i < nax; i++) { c->naux = std::max(c->naux, aloc[i] + ncart(al[i])); if (al[i] > JAUX) { fprintf(stderr, "fitting function of degree %d\n", al[i]); failed = true; } }
   return c;
@@ -229,5 +279,31 @@ void gpu_j_potential(void *h, const double *cin, double *J, double thr, double s
   clear(J, size_t(c.nc) * c.nc);
   j_all(c, nullptr, nullptr, cp, most, J, thr, split, count);
   for (double *p : cp) drop(p);
+}
+// Derivatives of sum_P c_P sum_ab (P|ab) D_ab for the centres of the orbital shells (fo) and of the fitting shells (fx).
+void gpu_j_force(void *h, const double *D, const double *cin, int nsh, int nax, double *fo, double *fx, double thr, double split, long long *count) {
+  const JContext &c = *static_cast<JContext *>(h); double *d[JAUX + 1], *cp[JAUX + 1], *dfo = take<double>(3 * size_t(nsh)); std::vector<double> w[JAUX + 1];
+  clear(dfo, 3 * size_t(nsh)); std::fill(fx, fx + 3 * size_t(nax), 0.);
+  for (int l = 0; l <= JAUX; l++) {
+    const size_t n = size_t(c.na[l]) * ncart(l + 1); d[l] = take<double>(n); clear(d[l], n);
+    for (int m = 0; m < c.na[l]; m++) for (int j = 0; j < ncart(l); j++) w[l].push_back(c.w[l][m] * cin[c.loc[l][m] + j]);
+    cp[l] = up(w[l].data(), w[l].size());
+  }
+#define J_FORCE(LA, LB) j_force<LA, LB>(c, D, d, cp, dfo, thr, split, count);
+  J_FORCE(0, 0) J_FORCE(1, 0) J_FORCE(1, 1) J_FORCE(2, 0) J_FORCE(2, 1) J_FORCE(2, 2) J_FORCE(3, 0) J_FORCE(3, 1) J_FORCE(3, 2) J_FORCE(3, 3)
+  down(fo, dfo, 3 * size_t(nsh)); drop(dfo);
+  for (int l = 0; l <= JAUX; l++) {
+    const int nc = ncart(l), nu = ncart(l + 1); std::vector<double> v(size_t(c.na[l]) * nu); down(v.data(), d[l], v.size()); drop(d[l]); drop(cp[l]);
+    for (int m = 0; m < c.na[l]; m++) for (int x = l, j = 0; x >= 0; x--) for (int y = l - x; y >= 0; y--, j++) {
+      const int z = l - x - y, r = y + z; const double a = w[l][size_t(m) * nc + j], *u = &v[size_t(m) * nu]; double *f = fx + 3 * size_t(c.shell[l][m]);
+      f[0] -= a * u[r * (r + 1) / 2 + z]; f[1] -= a * u[(r + 1) * (r + 2) / 2 + z]; f[2] -= a * u[(r + 1) * (r + 2) / 2 + z + 1];
+    }
+  }
+}
+void gpu_j_destroy(void *h) {
+  auto *c = static_cast<JContext *>(h);
+  for (int k = 0; k < NCLS; k++) { drop(c->pair[k]); drop(c->prim[k]); }
+  for (JAux *p : c->aux) drop(p);
+  delete c;
 }
 }

@@ -11,6 +11,7 @@ import ctypes as ct
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -59,7 +60,7 @@ def partition_on(dev):
 
 
 class Basis:
-    """Basis functions, and their gradients, at grid points."""
+    """Basis functions, and their first and second derivatives, at grid points."""
 
     def __init__(self, mol, dev):
         self.dev, self.nao, self.parts = dev, mol.nao, []
@@ -85,8 +86,9 @@ class Basis:
             reach = [far[np.flatnonzero((abs(ci)[:, None]*np.exp(-ei[:, None]*far**2)).sum(0)*np.maximum(far, 1)**l > 1e-10)[-1]] for ei, ci in zip(e, c)]
             self.parts.append((l, to(np.array(r)), to(pad(e, 1.)), to(pad(c, 0.)*norm), np.array(at), np.array(reach), np.array(r), to(powers), to(t)))
 
-    def __call__(self, pts, deriv=False):
-        """[component][point, function] and the functions that reach these points."""
+    def __call__(self, pts, deriv=0):
+        """[component][point, function] and the functions that reach these points. The components are the value,
+        x, y, z, xx, xy, xz, yy, yz and zz, as far as deriv goes."""
         box, out, ix = (pts.min(0).values.cpu().numpy(), pts.max(0).values.cpu().numpy()), [], []
         for l, r, e, c, at, reach, rh, powers, t in self.parts:
             s = np.flatnonzero(np.linalg.norm(np.maximum(0, np.maximum(box[0]-rh, rh-box[1])), axis=1) < reach)
@@ -95,17 +97,23 @@ class Basis:
             k = torch.as_tensor(s, device=self.dev)
             d = pts[:, None]-r[k]
             g = torch.exp(-e[k]*(d*d).sum(-1)[..., None])*c[k]
-            rad, rad1 = g.sum(-1), (g*(-2*e[k])).sum(-1) if deriv else None
-            pw = [torch.zeros_like(d), torch.ones_like(d)]  # from the power -1, whose factor is zero
+            rad = [(g*(-2*e[k])**i).sum(-1)[..., None] for i in range(deriv+1)]
+            pw = [torch.zeros_like(d), torch.zeros_like(d), torch.ones_like(d)]  # from the power -2, whose factor is zero
             for _ in range(l):
                 pw.append(pw[-1]*d)
             pw = torch.stack(pw, 2)                         # point, shell, power, direction
-            f = [pw[..., powers[:, i]+1, i] for i in range(3)]
+            f = [pw[..., powers[:, i]+2, i] for i in range(3)]
+            f1 = [pw[..., powers[:, i]+1, i]*powers[:, i] for i in range(3)] if deriv else None
             mono = f[0]*f[1]*f[2]
-            x = [mono*rad[..., None]]
-            for i in range(3) if deriv else ():
-                low = pw[..., powers[:, i], i]*powers[:, i]
-                x.append(mono*(d[..., i]*rad1)[..., None]+low*f[(i+1) % 3]*f[(i+2) % 3]*rad[..., None])
+            x = [mono*rad[0]]
+            low = [f1[i]*f[(i+1) % 3]*f[(i+2) % 3] for i in range(3)] if deriv else ()
+            for i in range(len(low)):
+                x.append(mono*(d[..., i:i+1]*rad[1])+low[i]*rad[0])
+            for i in range(3) if deriv > 1 else ():
+                for j in range(i, 3):
+                    di, dj, o = d[..., i:i+1], d[..., j:j+1], f[3-i-j] if i != j else None
+                    m = f1[i]*f1[j]*o if i != j else pw[..., powers[:, i], i]*(powers[:, i]*(powers[:, i]-1))*f[(i+1) % 3]*f[(i+2) % 3]
+                    x.append(m*rad[0]+(low[i]*dj+low[j]*di+(mono if i == j else 0))*rad[1]+mono*(di*dj*rad[2]))
             x = torch.stack(x)                              # component, point, shell, Cartesian
             out.append((x @ t).reshape(len(x), len(pts), -1)), ix.append((at[s][:, None]+np.arange(2*l+1)).ravel())
         return torch.cat(out, -1), np.concatenate(ix)
@@ -132,6 +140,7 @@ class Exchange:
             self.wmax[b:e] = (x.abs().max(1).values*w.abs()).reshape(e-b, BLK).max(1).values.cpu().numpy()
             sg[ix[:, None], ix] += x.T @ (x*w[:, None])
             self.parts.append((b, e, x, w, ix, (x*w[:, None]).to(F32)))
+        self.overlap = sg.cpu()  # for the forces
         self.proj = (torch.linalg.solve(sg, s)+torch.eye(len(s), dtype=F64, device=self.dev))/2
         chunk = 256 if eng.nblk > 1024 else eng.nblk  # blocks that are in memory at once
         self.chunks = [[p for p in self.parts if b <= p[0] < b+chunk] for b in range(0, eng.nblk, chunk)]
@@ -186,7 +195,7 @@ class Functional:
         for i in range(0, len(b), 4*group):
             g = [use[np.concatenate(b[j:j+group])] for j in range(i, min(i+4*group, len(b)), group)]
             order += g
-            x, ix = basis(torch.as_tensor(grids.coords[np.concatenate(g)], device=self.dev), True)
+            x, ix = basis(torch.as_tensor(grids.coords[np.concatenate(g)], device=self.dev), 1)
             ix, at = torch.as_tensor(ix, device=self.dev), 0
             for k in map(len, g):
                 keep = (x[:, at:at+k].abs().amax((0, 1)) > 1e-10).nonzero()[:, 0]
@@ -230,6 +239,7 @@ class Coulomb:
         a, self.aux_c2s = _cart_shells(aux)
         self.so, self.nc, self.c2s = so, len(c2s), torch.as_tensor(c2s, device=dev)
         self.h = so.gpu_j_create(self.nc, len(s[0]), *map(_ptr, s), len(a[0]), *map(_ptr, a), 1e-13)
+        self.mol, self.aux, self.shells = mol, aux, s
         self.chol = torch.linalg.cholesky(torch.as_tensor(aux.intor('int2c2e', hermi=1), device=dev))
         self.count = np.zeros((2, 2), np.int64)
 
@@ -346,7 +356,8 @@ def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, 
     total = time.time()-clock.start
     say(f'converged {done}, E {energy:.8f}, {total:.1f} s: '+', '.join(f'{a} {b:.2f}' for a, b in clock.spent.items()))
     say(f'K primitives in double {lib.prims[0].sum()/lib.prims.sum():.1%}, J {coulomb.count[0, 0]/coulomb.count[0].sum():.1%} and {coulomb.count[1, 0]/coulomb.count[1].sum():.1%}', flush=True)
-    return energy, c
+    return SimpleNamespace(energy=energy, c=c, e=c.T @ f @ c, mol=mol, mf=mf, df=df, eng=eng, lib=lib, basis=basis, exchange=exchange,
+                           coulomb=coulomb, scale=short, converged=done)
 
 
 if __name__ == '__main__':  # LIBRARY MOLECULE K_SPLIT J_SPLIT [POLISH]
