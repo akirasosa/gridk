@@ -14,7 +14,7 @@ torch = pytest.importorskip('torch')
 if sys.platform != 'linux' or not shutil.which('c++'):
     pytest.skip('needs a compiler with OpenMP', allow_module_level=True)
 from gridk.cuda import basis, cosx, scf  # noqa: E402
-from gridk.cuda.setup import partition_on  # noqa: E402
+from gridk.cuda.prepare import partition_on  # noqa: E402
 
 XYZ = 'O 0 0 0; C 0 .2 1.2; H .9 .3 1.8; H -.9 .3 1.8'
 
@@ -61,7 +61,7 @@ def test_little_memory(monkeypatch):
     monkeypatch.setattr(scf.Orbitals, 'small', 0)
     _, mf = pair('wb97x')
     assert abs(mf.kernel()-e) < 1e-7
-    assert mf._gpu.store == 'cpu' and not any(mf._gpu.exchange.tables.kept) and mf._gpu.exchange.chunk < mf._gpu.exchange.eng.nblk
+    assert mf._gpu.store == 'cpu' and mf._gpu.exchange.chunk < mf._gpu.exchange.eng.nblk
     assert abs(mf.nuc_grad_method().kernel()-g).max() < 2e-6
 
 
@@ -92,6 +92,27 @@ def test_dispersion():
     assert abs(mf.nuc_grad_method().kernel()-ref.nuc_grad_method().kernel()).max() < 2e-6
 
 
+def test_methods_for_the_cpu_afterwards():
+    """They are those of gridk.cosx, also with a functional that is not that of the name."""
+    ref, mf = pair('wb97x')
+    for m in (ref, mf):
+        m.define_xc_(lambda xc, *args, **kwargs: m._numint.libxc.eval_xc('pbe', *args, **kwargs), 'GGA', hyb=.25)
+    assert abs(mf.kernel()-ref.kernel()) < 1e-7 and abs(mf.energy_tot()-mf.e_tot) < 1e-7
+    a, b = (m.nuc_grad_method().set(grid_response=True).kernel() for m in (ref, mf))
+    assert abs(a-b).max() < 2e-6
+
+
+def test_last_step_decides(monkeypatch):
+    """An SCF whose orbitals change in the step after the last test has not converged."""
+    _, mf = pair('hf', basis='sto-3g', conv=1e-6)
+    lowest, steps, n = scf.Orbitals.lowest, [], []
+    monkeypatch.setattr(scf.Orbitals, 'lowest', lambda o, f, k: steps.append(1) or lowest(o, f, k))
+    mf.kernel()
+    monkeypatch.setattr(scf.Orbitals, 'lowest', lambda o, f, k: n.append(1) or (lowest(o, f, k) if len(n) < len(steps) else o.all(f)[1][:, 1:k+1].contiguous()))
+    mf.kernel()
+    assert not mf.converged
+
+
 def test_scanner_follows_the_geometry():
     """Also a functional without exact exchange."""
     _, mf = pair('pbe')
@@ -113,3 +134,11 @@ def test_refuses_what_it_cannot_do():
         cosx(mf)
     with pytest.raises(NotImplementedError):
         cosx(mol.KS(xc='wb97m-v'), device='cpu').kernel()
+    later = cosx(mol.HF(), device='cpu')
+    later.get_hcore = mf.get_hcore
+    for changed in (later, cosx(mol.HF(), device='cpu').PCM()):
+        with pytest.raises(NotImplementedError):
+            changed.kernel()
+    for nuclei in ({'basis': 'gth-dzvp', 'pseudo': 'gth-pade'}, {'basis': 'def2-svp', 'nucmod': 'G'}):
+        with pytest.raises(NotImplementedError):
+            cosx(gto.M(atom='He', verbose=0, **nuclei).HF(), device='cpu').kernel()

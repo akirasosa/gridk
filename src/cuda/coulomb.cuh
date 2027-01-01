@@ -170,7 +170,7 @@ int *sorted(const double *bound, const char *large, double scale, int n, double 
   nd = int(v.size()); ns = int(f.size()); v.insert(v.end(), f.begin(), f.end());
   return up(v.data(), v.size());
 }
-template <int LA, int LB> void j_class(const JContext &c, int k, const double *D, double *const *d, double *const *cp, double cmax, double *J, double thr, double split, long long *count) {
+template <int LA, int LB> void j_class(const JContext &c, int k, const double *D, double *const *d, double *const *cp, double cmax, double *J, double thr, double split) {
   const int n = c.nprim[k]; int nd, ns;
   if (!n) return;
   double *H = take<double>(size_t(n) * nherm(LA + LB)); int *list;
@@ -184,9 +184,9 @@ template <int LA, int LB> void j_class(const JContext &c, int k, const double *D
     attract<LA, LB, double>(c, k, list, nd, nullptr, nullptr, cp, H); attract<LA, LB, float>(c, k, list + nd, ns, nullptr, nullptr, cp, H);
     each(Gather<LA, LB>{c.pair[k], c.prim[k], H, J, c.nc}, c.np[k]);
   }
-  count[0] += nd; count[1] += ns; drop(H); drop(list);
+  drop(H); drop(list);
 }
-template <int LA, int LB> void j_force(const JContext &c, const double *D, double *const *d, double *const *cp, double *fo, double thr, double split, long long *count) {
+template <int LA, int LB> void j_force(const JContext &c, const double *D, double *const *d, double *const *cp, double *fo, double thr, double split) {
   constexpr int k = LA * (LA + 1) / 2 + LB, L = LA + LB; const int n = c.nprim[k]; int nd, ns;
   if (!n) return;
   double *H = take<double>(size_t(n) * nherm(L)), *bound = take<double>(n); std::vector<double> b(n);
@@ -206,10 +206,10 @@ template <int LA, int LB> void j_force(const JContext &c, const double *D, doubl
   double *V = take<double>(size_t(n) * nherm(L + 1)); clear(V, size_t(n) * nherm(L + 1));
   attract<LA + 1, LB, double>(c, k, list, nd, nullptr, nullptr, cp, V); attract<LA + 1, LB, float>(c, k, list + nd, ns, nullptr, nullptr, cp, V);
   each(Pull<LA, LB>{list, c.pair[k], c.prim[k], D, V, fo, c.nc}, nd + ns); finish();
-  count[0] += nd; count[1] += ns; drop(V); drop(list);
+  drop(V); drop(list);
 }
-void j_all(const JContext &c, const double *D, double *const *d, double *const *cp, double cmax, double *J, double thr, double split, long long *n) {
-#define J_CLASS(LA, LB) j_class<LA, LB>(c, LA * (LA + 1) / 2 + LB, D, d, cp, cmax, J, thr, split, n);
+void j_all(const JContext &c, const double *D, double *const *d, double *const *cp, double cmax, double *J, double thr, double split) {
+#define J_CLASS(LA, LB) j_class<LA, LB>(c, LA * (LA + 1) / 2 + LB, D, d, cp, cmax, J, thr, split);
   J_CLASS(0, 0) J_CLASS(1, 0) J_CLASS(1, 1) J_CLASS(2, 0) J_CLASS(2, 1) J_CLASS(2, 2) J_CLASS(3, 0) J_CLASS(3, 1) J_CLASS(3, 2) J_CLASS(3, 3)
 }
 }  // namespace
@@ -256,11 +256,11 @@ void *gpu_j_create(int nc, int nsh, const int *l, const int *loc, const int *ptr
   for (int i = 0; i < nax; i++) { c->naux = std::max(c->naux, aloc[i] + ncart(al[i])); if (al[i] > JAUX) { fprintf(stderr, "fitting function of degree %d\n", al[i]); failed = true; } }
   return c;
 }
-// d[P] = sum_ab (P|ab) D_ab. D in device memory, d in host memory, both Cartesian. count: primitive pairs [double, single].
-void gpu_j_density(void *h, const double *D, double *out, double thr, double split, long long *count) {
+// d[P] = sum_ab (P|ab) D_ab. D in device memory, d in host memory, both Cartesian.
+void gpu_j_density(void *h, const double *D, double *out, double thr, double split) {
   const JContext &c = *static_cast<JContext *>(h); double *d[JAUX + 1];
   for (int l = 0; l <= JAUX; l++) { const size_t n = size_t(c.na[l]) * ncart(l); d[l] = take<double>(n); clear(d[l], n); }
-  j_all(c, D, d, nullptr, 0, nullptr, thr, split, count);
+  j_all(c, D, d, nullptr, 0, nullptr, thr, split);
   std::fill(out, out + c.naux, 0.);
   for (int l = 0; l <= JAUX; l++) {
     std::vector<double> v(size_t(c.na[l]) * ncart(l)); down(v.data(), d[l], v.size()); drop(d[l]);
@@ -268,7 +268,7 @@ void gpu_j_density(void *h, const double *D, double *out, double thr, double spl
   }
 }
 // J[ab] = sum_P (ab|P) c_P. cin in host memory, J in device memory, both Cartesian.
-void gpu_j_potential(void *h, const double *cin, double *J, double thr, double split, long long *count) {
+void gpu_j_potential(void *h, const double *cin, double *J, double thr, double split) {
   const JContext &c = *static_cast<JContext *>(h); double *cp[JAUX + 1], most = 0;
   for (int l = 0; l <= JAUX; l++) {
     std::vector<double> v;
@@ -277,11 +277,11 @@ void gpu_j_potential(void *h, const double *cin, double *J, double thr, double s
   }
   for (int i = 0; i < c.naux; i++) most = std::max(most, std::fabs(cin[i]));
   clear(J, size_t(c.nc) * c.nc);
-  j_all(c, nullptr, nullptr, cp, most, J, thr, split, count);
+  j_all(c, nullptr, nullptr, cp, most, J, thr, split);
   for (double *p : cp) drop(p);
 }
 // Derivatives of sum_P c_P sum_ab (P|ab) D_ab for the centres of the orbital shells (fo) and of the fitting shells (fx).
-void gpu_j_force(void *h, const double *D, const double *cin, int nsh, int nax, double *fo, double *fx, double thr, double split, long long *count) {
+void gpu_j_force(void *h, const double *D, const double *cin, int nsh, int nax, double *fo, double *fx, double thr, double split) {
   const JContext &c = *static_cast<JContext *>(h); double *d[JAUX + 1], *cp[JAUX + 1], *dfo = take<double>(3 * size_t(nsh)); std::vector<double> w[JAUX + 1];
   clear(dfo, 3 * size_t(nsh)); std::fill(fx, fx + 3 * size_t(nax), 0.);
   for (int l = 0; l <= JAUX; l++) {
@@ -289,7 +289,7 @@ void gpu_j_force(void *h, const double *D, const double *cin, int nsh, int nax, 
     for (int m = 0; m < c.na[l]; m++) for (int j = 0; j < ncart(l); j++) w[l].push_back(c.w[l][m] * cin[c.loc[l][m] + j]);
     cp[l] = up(w[l].data(), w[l].size());
   }
-#define J_FORCE(LA, LB) j_force<LA, LB>(c, D, d, cp, dfo, thr, split, count);
+#define J_FORCE(LA, LB) j_force<LA, LB>(c, D, d, cp, dfo, thr, split);
   J_FORCE(0, 0) J_FORCE(1, 0) J_FORCE(1, 1) J_FORCE(2, 0) J_FORCE(2, 1) J_FORCE(2, 2) J_FORCE(3, 0) J_FORCE(3, 1) J_FORCE(3, 2) J_FORCE(3, 3)
   down(fo, dfo, 3 * size_t(nsh)); drop(dfo);
   for (int l = 0; l <= JAUX; l++) {

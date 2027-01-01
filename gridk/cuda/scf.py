@@ -13,15 +13,17 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
+from pyscf import gto, lib as pyscf_lib
 from pyscf.df.addons import make_auxmol
 from pyscf.scf import uhf
 from scipy.sparse import csr_matrix
 
 from ..engine import _blocks, _cart_shells, BLK
+from ..pyscf_plugin import exact_exchange
 from .basis import F32, F64, Basis, Tables, free_memory, make_room
 from .functional import Functional
 from .library import Charges, ExchangePairs, load
-from .setup import partition_on
+from .prepare import partition_on
 
 NUCLEUS = 1e15   # exponent of the s function that stands for a nucleus
 K_SPLIT, J_SPLIT = .1, 1e-2  # bounds below which pairs are in single precision, for a tolerance of 1e-6 Hartree
@@ -298,27 +300,20 @@ class Device:
             raise NotImplementedError('basis functions above f, or Cartesian ones')
         if mol.omega or ks and mf.do_nlc():
             raise NotImplementedError('a range-separated Coulomb term or a non-local correlation functional')
+        if mol._pseudo or not np.isin(mol._atm[:, gto.NUC_MOD_OF], (gto.NUC_POINT, gto.NUC_ECP)).all():
+            raise NotImplementedError('GTH pseudopotentials, and nuclei that are not points')
         unrestricted = isinstance(mf, uhf.UHF)
         self.nocc, self.factor = (mf.nelec, 1) if unrestricted else ([mol.nelectron//2], 2)
-        omega, long, short = mf._numint.rsh_and_hybrid_coeff(mf.xc, spin=mol.spin) if ks else (0, 1, 1)
-        if omega == 0:
-            self.scale, op = short, (1., 0., 0.)
-        elif short == 0:
-            self.scale, op = long, (0., 1., omega)
-        else:
-            self.scale, op = short, (1., (long-short)/short, omega)
+        self.scale, op = exact_exchange(mf)
         lib = load(0 if op[1] == 0 else 1 if op[0] == 0 else 2, dev)
-        df.fit_ovlp, fit = False, df.fit_ovlp  # it is done on the device
-        try:
-            with partition_on(dev), ThreadPoolExecutor(3) as pool:
-                jobs = [pool.submit(mf.grids.build)] if ks and mf.grids.coords is None else []
-                eng = pool.submit(df._get_engine, op) if self.scale else None
-                coulomb = pool.submit(lambda: Coulomb(mol, make_auxmol(mol, df.auxbasis), lib, dev))
-                s, t = (torch.as_tensor(mol.intor(i, hermi=1), device=dev) for i in ('int1e_ovlp', 'int1e_kin'))
-                [j.result() for j in jobs]
-                eng, self.coulomb = eng and eng.result(), coulomb.result()
-        finally:
-            df.fit_ovlp = fit
+        # the overlap is fitted on the device, so the engine is not one for the methods on the CPU
+        with pyscf_lib.temporary_env(df, fit_ovlp=False, _engines={}), partition_on(dev), ThreadPoolExecutor(3) as pool:
+            jobs = [pool.submit(mf.grids.build)] if ks and mf.grids.coords is None else []
+            eng = pool.submit(df._get_engine, op) if self.scale else None
+            coulomb = pool.submit(lambda: Coulomb(mol, make_auxmol(mol, df.auxbasis), lib, dev))
+            s, t = (torch.as_tensor(mol.intor(i, hermi=1), device=dev) for i in ('int1e_ovlp', 'int1e_kin'))
+            [j.result() for j in jobs]
+            eng, self.coulomb = eng and eng.result(), coulomb.result()
         self.grids, self.k_grids = mf.grids if ks else None, df.grids
         self.s, self.h = s, t+self.coulomb.attraction()
         if mol.has_ecp():
@@ -367,7 +362,10 @@ class Device:
         if self.factor == 2 and np.ndim(getattr(dm0, 'mo_coeff', None)) == 2:
             keep = dm0.mo_occ > 0
             cs.append(torch.as_tensor(dm0.mo_coeff[:, keep]*(dm0.mo_occ[keep]/2)**.5, device=dev))
-        for d in np.asarray(dm0).reshape(-1, *dm0.shape[-2:]) if not cs else ():  # d = factor c c^T
+        dm0 = np.asarray(dm0)
+        if dm0.ndim == 2 and self.factor == 1:
+            dm0 = np.stack([dm0/2]*2)
+        for d in dm0.reshape(len(self.nocc), *dm0.shape[-2:]) if not cs else ():  # d = factor c c^T
             e, u = torch.linalg.eigh(torch.as_tensor(d/self.factor, device=dev))
             cs.append((u*e.clamp(min=0).sqrt())[:, e > 1e-9])
         enuc, diis = self.mol.energy_nuc(), DIIS(self.store)
@@ -393,6 +391,7 @@ class Device:
             log(f'cycle {it} E = {energy:.10f}'+('' if g is None else f'  |g| = {g:.2e}')
                 + ('' if electrons is None else f'  electrons {electrons:.5f}')+f'  {time.time()-start:.1f} s')
             if ready or it > cycles:
+                ready = ready and (abs(energy-last) < 10*conv or g < 3*conv_grad)
                 break
             ready = last is not None and g is not None and abs(energy-last) < conv and g < conv_grad
             last = energy
@@ -400,5 +399,8 @@ class Device:
             clock('DIIS')
             cs, orthonormal = [self.orbitals.lowest(f, n) for f, n in zip(new, self.nocc)], True
             clock('eigen')
+        for part in (self.exchange, self.integration):  # the forces need other tables, and another molecule the memory
+            if part:
+                part.tables.drop()
         return energy, ready, cs, fs
 

@@ -95,13 +95,7 @@ class GridK(sgx.SGX):
             spins, f = [(dm[i], None if coef is None else coef[i], None if coef is None else occ[i]) for i in (0, 1)], .5
         self.conv_tol = mf.conv_tol
         out = grad.coulomb(self._coulomb, sum(s[0] for s in spins))
-        omega, long, short = mf._numint.rsh_and_hybrid_coeff(mf.xc, spin=self.mol.spin) if isinstance(mf, scf.hf.KohnShamDFT) else (0, 1, 1)
-        if omega == 0:
-            scale, op = short, (1., 0., 0.)
-        elif short == 0:
-            scale, op = long, (0., 1., omega)
-        else:
-            scale, op = short, (1., (long-short)/short, omega)
+        scale, op = exact_exchange(mf)
         for d, c, o in spins if scale else ():
             out -= f*scale*grad.exchange(self._get_engine(op), lib.tag_array(d, mo_coeff=c, mo_occ=o), self.grids)
         return out
@@ -134,6 +128,16 @@ class GridK(sgx.SGX):
                                for i, d in enumerate(dm)])
             logger.timer(self, 'gridk K', *t0)
         return vj, vk
+
+
+def exact_exchange(mf):
+    """What K is multiplied with, and (a, b, omega) of its operator a/r + b erf(omega r)/r."""
+    omega, long, short = mf._numint.rsh_and_hybrid_coeff(mf.xc, spin=mf.mol.spin) if isinstance(mf, scf.hf.KohnShamDFT) else (0, 1, 1)
+    if omega == 0:
+        return short, (1., 0., 0.)
+    if short == 0:
+        return long, (0., 1., omega)
+    return short, (1., (long-short)/short, omega)
 
 
 def _gridk(like, auxbasis, level, tol):

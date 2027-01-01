@@ -8,7 +8,6 @@
 // Pairs are split by a bound on what they add: [lo, hi) selects the pairs of one launch, so large ones can run in double
 // and small ones in single precision. Compiled as C++ it runs on the CPU, to check values where there is no GPU.
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -35,11 +34,8 @@ template <class T> constexpr int DEG = sizeof(T) == 8 ? 8 : 5;  // coefficients 
 BOTH constexpr int ncart(int l) { return (l + 1) * (l + 2) / 2; }
 // Shells in one tile. Shared memory and the number of CUDA blocks at a time decide.
 // Double precision is for few pairs, and needs twice the memory.
-#ifndef SMALL_TILES
-#define SMALL_TILES 0
-#endif
 template <class T> BOTH constexpr int tile(int l) {
-  return sizeof(T) == 8 || SMALL_TILES ? (l == 0 ? 4 : l == 1 ? 2 : 1) : (l == 0 ? 8 : l == 1 ? 4 : l == 2 ? 2 : 1);
+  return sizeof(T) == 8 ? (l == 0 ? 4 : l == 1 ? 2 : 1) : (l == 0 ? 8 : l == 1 ? 4 : l == 2 ? 2 : 1);
 }
 
 template <class T> struct Point { T h[3], l[3]; };  // h + l: a float pair keeps P - R exact where it matters
@@ -107,7 +103,6 @@ template <class T> struct Args {
   const float *fm, *wmax, *wt, *box;
   const Task *task; const Prim<T> *prim;
   const int *loc_a, *sh_a, *loc_b, *sh_b; int na, nb;  // shells of each side by position: function offset and number
-  long long *count;
 };
 
 template <bool GR, class T> DEV bool wanted(const Args<T> &a, int b, const Task &t) {
@@ -139,7 +134,7 @@ template <class T, int LA, int LB, int OP, bool GR> __global__ void run(const Ar
   const Point<T> r = point<T>(a.R + size_t(b) * 3 * BLK, g);
   const T *F = a.F + size_t(b) * a.nc * BLK + g; double *G = a.G + size_t(b) * a.nc * BLK + g;
   double *fS = GR ? a.fS + size_t(b) * 3 * a.nsh * BLK + g : nullptr, sum[3] = {0, 0, 0};
-  int ta = -1, tb = -1; long long n = 0;
+  int ta = -1, tb = -1;
   auto swap = [&](int side, int &cur, int next) {
     const int TN = side ? TB : TA, N = side ? NB : NA, f0 = side ? SA : 0, s0 = side ? HA : 0, all = side ? a.nb : a.na;
     const int *loc = side ? a.loc_b : a.loc_a, *sh = side ? a.sh_b : a.sh_a;
@@ -170,7 +165,7 @@ template <class T, int LA, int LB, int OP, bool GR> __global__ void run(const Ar
       const Task &t = a.task[t0 + 32 * i + __ffs(w) - 1];
       if (t.tile_a != ta) swap(0, ta, t.tile_a);
       if (t.tile_b != tb) swap(1, tb, t.tile_b);
-      const int ia = t.ia, ib = t.ib, K = t.K; n += K;
+      const int ia = t.ia, ib = t.ib, K = t.K;
       const T AB[3] = {T(t.AB[0]), T(t.AB[1]), T(t.AB[2])}, sb = t.same ? T(0) : T(1);
       const T *Fa = &f[ia * NA][g], *Fb = &f[SA + ib * NB][g]; T *Ga = &s[ia * (NA + X)][g], *Gb = &s[HA + ib * (NB + X)][g];
       if constexpr (GR) {
@@ -184,7 +179,6 @@ template <class T, int LA, int LB, int OP, bool GR> __global__ void run(const Ar
   if (ta >= 0) swap(0, ta, -1);
   if (tb >= 0) swap(1, tb, -1);
   if (GR) for (int d = 0; d < 3; d++) a.gR[(size_t(b) * 3 + d) * BLK + g] += sum[d];
-  if (g == 0) atomicAdd((unsigned long long *)a.count, (unsigned long long)n);
 }
 __global__ void largest(int nc, int nsh, const double *F, const int *loc, const int *nf, float *fm) {
   const int b = blockIdx.x;
@@ -226,12 +220,12 @@ template <class T> void clear(T *p, size_t n) { memset(p, 0, n * sizeof(T)); }
 void finish() {}
 // The same kernels one point after another. Totals leave a pair, not a tile, in double precision.
 template <class T, int LA, int LB, int OP, bool GR> void launch(const Args<T> &a) {
-  constexpr int NA = ncart(LA), NB = ncart(LB); long long n = 0;
-#pragma omp parallel for schedule(dynamic) reduction(+ : n)
+  constexpr int NA = ncart(LA), NB = ncart(LB);
+#pragma omp parallel for schedule(dynamic)
   for (int b = 0; b < a.nblk; b++) for (int i = a.begin; i < a.end; i++) {
     const Task &t = a.task[i];
     if (!wanted<GR>(a, b, t)) continue;
-    n += t.K; const int oa = a.loc_a[t.tile_a * tile<T>(LA) + t.ia], ob = a.loc_b[t.tile_b * tile<T>(LB) + t.ib];
+    const int oa = a.loc_a[t.tile_a * tile<T>(LA) + t.ia], ob = a.loc_b[t.tile_b * tile<T>(LB) + t.ib];
     const T AB[3] = {T(t.AB[0]), T(t.AB[1]), T(t.AB[2])}, sb = t.same ? T(0) : T(1);
     for (int g = 0; g < BLK; g++) {
       const Point<T> r = point<T>(a.R + size_t(b) * 3 * BLK, g);
@@ -249,7 +243,6 @@ template <class T, int LA, int LB, int OP, bool GR> void launch(const Args<T> &a
       }
     }
   }
-  *a.count += n;
 }
 #endif
 
@@ -305,7 +298,8 @@ void shorten(const double *c, float *o) {
 }  // namespace
 
 extern "C" {
-int gpu_failed() { return failed; }
+// Whether anything went wrong since the last call.
+int gpu_failed() { const bool f = failed; failed = false; return f; }
 // Tables of the Boys functions, for both kinds of integrals.
 void gpu_init() {
   constexpr int NL = 2 * LMAX + JAUX + 2;  // the forces of J need one more
@@ -335,11 +329,10 @@ void gpu_destroy(void *h) {
   for (int k = 0; k <= LMAX; k++) { drop(c->loc[k]); drop(c->sh[k]); }
   delete c;
 }
-// As gridk_apply and gridk_grad_k, with arrays in host memory. Pairs whose bound is at least `split` run in double
-// precision and the rest in single. classes: bit la(la+1)/2+lb. seconds, prims: [double, single][class].
-// fsh is null for G alone. on_device: F and G are in device memory.
+// As gridk_apply and gridk_grad_k, with F and G in device memory and the rest in host memory. Pairs whose bound is at
+// least `split` run in double precision and the rest in single. fsh is null for G alone.
 void gpu_run(void *h, int nblk, const double *R, const double *W, const double *F, double *G, double *gR, double *fsh,
-             const double *wmax, double thr, double split, int classes, double *seconds, long long *prims, int on_device) {
+             const double *wmax, double thr, double split) {
   const Context &c = *static_cast<Context *>(h); const bool gr = fsh; const size_t n = size_t(nblk) * c.nc * BLK, nf = size_t(nblk) * 3 * c.nsh;
   std::vector<float> wm(nblk), wt(nblk), box(6 * size_t(nblk));
   for (int b = 0; b < nblk; b++) {
@@ -348,35 +341,31 @@ void gpu_run(void *h, int nblk, const double *R, const double *W, const double *
     wt[b] = float(m);
     for (int d = 0; d < 3; d++) { const double *x = R + (size_t(b) * 3 + d) * BLK; box[6 * b + d] = float(*std::min_element(x, x + BLK)); box[6 * b + 3 + d] = float(*std::max_element(x, x + BLK)); }
   }
-  double *dR = up(R, size_t(nblk) * 3 * BLK), *dF = on_device ? const_cast<double *>(F) : up(F, n), *dG = on_device ? G : take<double>(n), *dgR = nullptr, *dfS = nullptr; float *dFf = take<float>(n);
+  double *dR = up(R, size_t(nblk) * 3 * BLK), *dgR = nullptr, *dfS = nullptr; float *dFf = take<float>(n);
   float *dwm = up(wm.data(), nblk), *dwt = up(wt.data(), nblk), *dbox = up(box.data(), box.size()), *dfm = take<float>(size_t(nblk) * c.nsh);
-  long long zero = 0, *count = up(&zero, 1);
-  clear(dG, n);
+  clear(G, n);
   if (gr) { dgR = take<double>(size_t(nblk) * 3 * BLK); dfS = take<double>(nf * BLK); clear(dgR, size_t(nblk) * 3 * BLK); clear(dfS, nf * BLK); }
 #ifdef __CUDACC__
-  if (!failed) { largest<<<nblk, BLK>>>(c.nc, c.nsh, dF, c.oloc, c.nf, dfm); narrow<<<int(std::min<size_t>((n + BLK - 1) / BLK, 65536)), BLK>>>(dF, dFf, n); }
+  if (!failed) { largest<<<nblk, BLK>>>(c.nc, c.nsh, F, c.oloc, c.nf, dfm); narrow<<<int(std::min<size_t>((n + BLK - 1) / BLK, 65536)), BLK>>>(F, dFf, n); }
 #else
-  for (size_t i = 0; i < n; i++) dFf[i] = float(dF[i]);
+  for (size_t i = 0; i < n; i++) dFf[i] = float(F[i]);
   for (int b = 0; b < nblk; b++) for (int s = 0; s < c.nsh; s++) {
-    double m = 0; for (int i = 0; i < c.nf[s] * BLK; i++) m = std::max(m, std::fabs(dF[(size_t(b) * c.nc + c.oloc[s]) * BLK + i]));
+    double m = 0; for (int i = 0; i < c.nf[s] * BLK; i++) m = std::max(m, std::fabs(F[(size_t(b) * c.nc + c.oloc[s]) * BLK + i]));
     dfm[size_t(b) * c.nsh + s] = float(m);
   }
 #endif
-  auto each = [&](auto *f, const Task *task, const auto *prim, const auto &table, double lo, double hi, int which) {
+  auto each = [&](auto *f, const Task *task, const auto *prim, const auto &table, double lo, double hi) {
     using T = std::remove_const_t<std::remove_pointer_t<decltype(f)>>;
     for (int la = 0, k = 0; la <= LMAX; la++) for (int lb = 0; lb <= la; lb++, k++) {
-      if (!(classes >> k & 1) || lo >= hi || c.first[k] == c.first[k + 1]) continue;
-      Args<T> a{nblk, c.nc, c.nsh, c.first[k], c.first[k + 1], lo, hi, c.omega, c.sr, dR, nullptr, f, dG, dfS, dgR, dfm, dwm, dwt, dbox,
-                task, prim, c.loc[la], c.sh[la], c.loc[lb], c.sh[lb], c.n[la], c.n[lb], count};
-      finish(); const auto t0 = std::chrono::steady_clock::now();
-      table[gr][k](a); finish();
-      seconds[which * NCLS + k] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-      long long m; down(&m, count, 1); prims[which * NCLS + k] += m; clear(count, 1);
+      if (lo >= hi || c.first[k] == c.first[k + 1]) continue;
+      Args<T> a{nblk, c.nc, c.nsh, c.first[k], c.first[k + 1], lo, hi, c.omega, c.sr, dR, nullptr, f, G, dfS, dgR, dfm, dwm, dwt, dbox,
+                task, prim, c.loc[la], c.sh[la], c.loc[lb], c.sh[lb], c.n[la], c.n[lb]};
+      table[gr][k](a);
     }
   };
-  each(dF, c.task_d, c.pd, launch_d, std::max(thr, split), 1e300, 0);
-  each(dFf, c.task_f, c.pf, launch_f, thr, std::max(thr, split), 1);
-  if (!on_device) { down(G, dG, n); drop(dF); drop(dG); }
+  each(F, c.task_d, c.pd, launch_d, std::max(thr, split), 1e300);
+  each(dFf, c.task_f, c.pf, launch_f, thr, std::max(thr, split));
+  finish();
   if (gr) {
     down(gR, dgR, size_t(nblk) * 3 * BLK); std::vector<double> o(nf);
 #ifdef __CUDACC__
@@ -389,7 +378,7 @@ void gpu_run(void *h, int nblk, const double *R, const double *W, const double *
     std::fill(fsh, fsh + 3 * size_t(c.nsh), 0.);
     for (size_t i = 0; i < nf; i++) fsh[i % (3 * size_t(c.nsh))] += o[i];
   }
-  for (void *p : {(void *)dR, (void *)dgR, (void *)dfS, (void *)dFf, (void *)dwm, (void *)dwt, (void *)dbox, (void *)dfm, (void *)count}) drop(p);
+  for (void *p : {(void *)dR, (void *)dgR, (void *)dfS, (void *)dFf, (void *)dwm, (void *)dwt, (void *)dbox, (void *)dfm}) drop(p);
 }
 }
 #include "coulomb.cuh"

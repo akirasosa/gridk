@@ -55,7 +55,8 @@ class Functional:
     def __init__(self, ni, xc, unrestricted):
         self.ni, self.xc, self.spin = ni, xc, int(unrestricted)
         self.components = {'HF': 0, 'LDA': 1, 'GGA': 4, 'MGGA': 5}[ni._xc_type(xc)]
-        self.on_device = not unrestricted and xc.lower().replace('-', '').replace('_', '') in ('wb97x', 'hybggaxcwb97x') and ni.omega is None
+        self.on_device = not unrestricted and xc.lower().replace('-', '').replace('_', '') in ('wb97x', 'hybggaxcwb97x') and ni.omega is None \
+            and not {'eval_xc', 'eval_xc_eff', '_xc_type', 'libxc'} & vars(ni).keys()  # left by define_xc_
 
     def __call__(self, rho):
         """Energy per volume [point] and potential, shaped as rho: [spin][component][point], one spin for closed shells."""

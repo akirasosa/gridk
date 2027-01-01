@@ -17,6 +17,21 @@ __all__ = ['cosx']
 _KINDS = {hf.RHF, uhf.UHF, rks.RKS, uks.UKS}
 
 
+def _check(mf):
+    """Refuse what the code for the GPU would not notice."""
+    if isinstance(mf, _OnGPU):  # classes put in front later; those that only combine others have no functions
+        mro = type(mf).__mro__
+        extra = [c.__name__ for c in mro[:mro.index(_OnGPU)] if not issubclass(c, lib.SinglePointScanner) and any(map(callable, vars(c).values()))]
+    else:
+        extra = [] if type(mf) in _KINDS else [type(mf).__name__]
+    if extra:
+        raise NotImplementedError(f'{", ".join(extra)} on the GPU; use RHF, UHF, RKS or UKS without other additions')
+    changed = [k for k in vars(mf) if k != 'get_init_guess' and callable(getattr(type(mf), k, None))]
+    changed += [k for k in ('level_shift', 'damp', 'diis_damp', 'check_convergence') if getattr(mf, k, None)]
+    if changed or not mf.diis:
+        raise NotImplementedError(f'an SCF with its own {", ".join(changed) or "diis"} on the GPU')
+
+
 class _OnGPU:
     """SCF and forces run on the GPU. Everything else is that of gridk's object for the CPU."""
 
@@ -27,7 +42,10 @@ class _OnGPU:
 
     def scf(self, dm0=None, **kwargs):
         from .scf import Device
-        from .setup import partition_on, projection_on
+        from .prepare import partition_on, projection_on
+        _check(self)
+        if not self.with_df.fit_ovlp:
+            raise NotImplementedError('K without the fit of the overlap on the GPU')
         log = logger.new_logger(self)
         self.dump_flags()
         with partition_on(self.device):  # the grid for K
@@ -50,7 +68,9 @@ class _OnGPU:
         e, c = [x.cpu().numpy() for x in e], [x.cpu().numpy() for x in c]
         occ = [np.where(np.arange(len(x)) < n, float(d.factor), 0.) for x, n in zip(e, d.nocc)]
         self.mo_energy, self.mo_coeff, self.mo_occ = (x[0] if d.factor == 2 else np.array(x) for x in (e, c, occ))
-        self._solution = self.mo_coeff, cs, fs
+        if self.max_cycle > 0:  # otherwise the density is the initial guess, not one of orbitals
+            self._solution = self.mo_coeff, cs, fs
+        self.dump_chk(vars(self))
         self._finalize()
         return self.e_tot
 
@@ -59,6 +79,9 @@ class _OnGPU:
     def reset(self, mol=None):
         self._gpu = self._solution = None
         return super().reset(mol)
+
+    def undo_sgx(self):
+        return lib.view(self, lib.drop_class(type(self), _OnGPU)).undo_sgx()
 
     def nuc_grad_method(self):
         g = super().nuc_grad_method()
@@ -72,6 +95,7 @@ class _GradientsOnGPU:
 
     def grad_elec(self, mo_energy=None, mo_coeff=None, mo_occ=None, atmlst=None):
         mf = self.base
+        _check(mf)
         if mf._solution is None or getattr(self, 'grid_response', False) or (mo_coeff is not None and mo_coeff is not mf._solution[0]):
             return super().grad_elec(mo_energy, mo_coeff, mo_occ, atmlst)
         from .grad import gradient
@@ -84,11 +108,7 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9, device='cuda', gpu_memory=None):
 
     level, auxbasis and tol are those of gridk.cosx. gpu_memory: GiB to use at most, as far as tables can be computed
     again instead of kept. device='cpu' runs the same code without a GPU, for tests."""
-    if type(mf) not in _KINDS:
-        raise NotImplementedError(f'{type(mf).__name__} on the GPU; use RHF, UHF, RKS or UKS without other additions')
-    changed = [k for k in ('get_hcore', 'get_ovlp', 'get_veff', 'get_occ', 'get_fock', 'eig') if k in vars(mf)]+[k for k in ('level_shift', 'damp') if getattr(mf, k)]
-    if changed:
-        raise NotImplementedError(f'an SCF with its own {", ".join(changed)} on the GPU')
+    _check(mf)
     new = _cosx(mf, level, auxbasis, tol, two_grids=False)
     new = lib.set_class(new, (_OnGPU, type(new)))
     new.device, new.gpu_memory = device, gpu_memory

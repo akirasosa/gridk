@@ -12,7 +12,6 @@ from ..engine import _cart_shells, _ptr
 
 _p, _i, _d = ct.c_void_p, ct.c_int, ct.c_double
 _SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'src')
-_KINDS = 10  # pairs of angular momenta
 _loaded = {}
 
 
@@ -20,6 +19,8 @@ def build(operator, dev='cuda'):
     """Compile the library for operator 0, 1/r; 1, erf(w r)/r; or 2, a/r + b erf(w r)/r. Returns its path.
 
     It is kept in $GRIDK_CACHE, by default ~/.cache/gridk. $NVCC can name the compiler."""
+    if not os.path.isdir(_SRC):
+        raise RuntimeError('the sources of the CUDA kernels are written when gridk is built; install it first')
     if dev == 'cpu':  # to check values without a GPU; optimization would take a minute
         cmd = [os.environ.get('CXX', 'c++'), '-std=c++20', '-O0', '-fopenmp', '-fPIC', '-shared', '-w', *os.environ.get('CXXFLAGS', '').split(), '-x', 'c++']
     else:
@@ -54,11 +55,11 @@ class Library:
         self.so = so = ct.CDLL(path)
         so.gpu_create.restype, so.gpu_create.argtypes = _p, [_p, _i, _p, _p, _i]
         so.gpu_destroy.restype, so.gpu_destroy.argtypes = None, [_p]
-        so.gpu_run.restype, so.gpu_run.argtypes = None, [_p, _i]+[_p]*7+[_d, _d, _i, _p, _p, _i]
+        so.gpu_run.restype, so.gpu_run.argtypes = None, [_p, _i]+[_p]*7+[_d, _d]
         so.gpu_j_create.restype, so.gpu_j_create.argtypes = _p, [_i]+([_i]+[_p]*6)*2+[_d]
         so.gpu_j_density.restype = so.gpu_j_potential.restype = so.gpu_j_force.restype = so.gpu_j_destroy.restype = None
-        so.gpu_j_density.argtypes = so.gpu_j_potential.argtypes = [_p, _p, _p, _d, _d, _p]
-        so.gpu_j_force.argtypes = [_p, _p, _p, _i, _i, _p, _p, _d, _d, _p]
+        so.gpu_j_density.argtypes = so.gpu_j_potential.argtypes = [_p, _p, _p, _d, _d]
+        so.gpu_j_force.argtypes = [_p, _p, _p, _i, _i, _p, _p, _d, _d]
         so.gpu_j_destroy.argtypes, so.gpu_j_bytes.argtypes, so.gpu_j_bytes.restype = [_p], [_p], ct.c_longlong
         so.gpu_init()
         self.check()
@@ -69,6 +70,10 @@ class Library:
 
 
 def load(operator, dev='cuda'):
+    if dev != 'cpu':
+        import torch
+        if dev != 'cuda' or torch.cuda.current_device():  # the tables of the library are on one device
+            raise NotImplementedError('a GPU other than the first; choose it with CUDA_VISIBLE_DEVICES')
     if (operator, dev) not in _loaded:
         _loaded[operator, dev] = Library(build(operator, dev))
     return _loaded[operator, dev]
@@ -82,14 +87,13 @@ class ExchangePairs:
         s = _cart_shells(eng.mol)[0]
         self.nsh, self.nc = len(s[0]), eng.c2s.shape[0]
         self._h = lib.so.gpu_create(eng._h, self.nsh, _ptr(s[0]), _ptr(s[1]), self.nc)
-        self.seconds, self.prims = np.zeros((2, _KINDS)), np.zeros((2, _KINDS), np.int64)  # [double, single]
+        lib.check()
 
     def __call__(self, b0, b1, F, G, wmax, split, gR=None, fsh=None):
         """G = A F for the blocks of points b0 to b1, and the derivatives of gridk_grad_k if gR and fsh are given."""
         e = self.eng
         out = (_ptr(gR), _ptr(fsh)) if fsh is not None else (None, None)
-        self.lib.so.gpu_run(self._h, b1-b0, _ptr(e.R[b0:b1]), _ptr(e.w[b0:b1]), F.data_ptr(), G.data_ptr(), *out, _ptr(wmax), e.thr, split,
-                            2**_KINDS-1, _ptr(self.seconds), _ptr(self.prims), 1)
+        self.lib.so.gpu_run(self._h, b1-b0, _ptr(e.R[b0:b1]), _ptr(e.w[b0:b1]), F.data_ptr(), G.data_ptr(), *out, _ptr(wmax), e.thr, split)
         self.lib.check()
 
     def __del__(self):
@@ -106,26 +110,25 @@ class Charges:
         self._h = lib.so.gpu_j_create(nc, self.nsh, *map(_ptr, shells), self.ncharge, *map(_ptr, charges), 1e-13)
         lib.check()
         self.bytes = lib.so.gpu_j_bytes(self._h)
-        self.count = np.zeros((3, 2), np.int64)  # primitive pairs [density, potential, forces][double, single]
 
     def density(self, d, split):
         """sum_ab (P|ab) d_ab, in host memory."""
         out = np.empty(self.size)
-        self.lib.so.gpu_j_density(self._h, d.data_ptr(), _ptr(out), self.thr, split, _ptr(self.count[0]))
+        self.lib.so.gpu_j_density(self._h, d.data_ptr(), _ptr(out), self.thr, split)
         self.lib.check()
         return out
 
     def potential(self, c, j, split):
         """j_ab = sum_P (ab|P) c_P."""
         c = np.ascontiguousarray(c, float)
-        self.lib.so.gpu_j_potential(self._h, _ptr(c), j.data_ptr(), self.thr, split, _ptr(self.count[1]))
+        self.lib.so.gpu_j_potential(self._h, _ptr(c), j.data_ptr(), self.thr, split)
         self.lib.check()
         return j
 
     def force(self, d, c, split):
         """Derivatives of sum_P c_P sum_ab (P|ab) d_ab by the centres of the orbital shells and of the charges."""
         fo, fx, c = np.empty((self.nsh, 3)), np.empty((self.ncharge, 3)), np.ascontiguousarray(c, float)
-        self.lib.so.gpu_j_force(self._h, d.data_ptr(), _ptr(c), self.nsh, self.ncharge, _ptr(fo), _ptr(fx), self.thr, split, _ptr(self.count[2]))
+        self.lib.so.gpu_j_force(self._h, d.data_ptr(), _ptr(c), self.nsh, self.ncharge, _ptr(fo), _ptr(fx), self.thr, split)
         self.lib.check()
         return fo, fx
 
