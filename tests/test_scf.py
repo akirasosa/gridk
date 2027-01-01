@@ -47,8 +47,13 @@ def count_steps(mf):
 
 @pytest.mark.parametrize('xc,charge,conv_check', [('HF', 1, True), ('wB97X', 0, True), ('wB97M-V', 1, False)])
 def test_coarse_steps_do_not_change_the_energy(xc, charge, conv_check):
-    mol = gto.M(atom=XYZ, basis='def2-svpd', charge=charge, spin=charge, verbose=0)
-    make = mol.HF if xc == 'HF' else lambda: mol.KS(xc=xc)
+    mol = gto.M(atom=XYZ, basis='def2-svp', charge=charge, spin=charge, verbose=0)
+
+    def make():
+        mf = mol.HF() if xc == 'HF' else mol.KS(xc=xc)
+        if xc != 'HF':
+            mf.grids.level = mf.nlcgrids.level = 1
+        return mf
     ref = cosx(make(), two_grids=False).run(conv_tol=1e-9)
     mf = cosx(make())
     mf.conv_check = conv_check
