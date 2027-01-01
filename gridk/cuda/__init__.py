@@ -27,13 +27,16 @@ class _OnGPU:
 
     def scf(self, dm0=None, **kwargs):
         from .scf import Device
+        from .setup import projection_on
         log = logger.new_logger(self)
         self.dump_flags()
         self.build(self.mol)
-        if dm0 is None:
-            dm0 = self.get_init_guess(self.mol, self.init_guess)
         self._solution = self._gpu = None  # free the device first
         d = self._gpu = Device(self, self.device, self.gpu_memory)
+        if dm0 is None:
+            with projection_on(self.mol, d.orbitals.x):
+                dm0 = self.get_init_guess(self.mol, self.init_guess)
+            d.clock('initial guess')
         self.e_tot, self.converged, cs, fs = d.scf(dm0, self.conv_tol, self.conv_tol_grad, self.max_cycle, log.info)
         d.clock('last')
         e, c = zip(*(d.orbitals.all(f) for f in fs))

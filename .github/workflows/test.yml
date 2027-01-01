@@ -22,6 +22,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install '${{ matrix.pyscf }}' '.[test]'
+      - if: runner.os == 'Linux' && matrix.python == '3.13'  # for the tests of gridk.cuda, which need no GPU
+        run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: python -c 'import gridk; print(gridk.isa(), gridk.num_threads())'
         working-directory: /tmp
       - run: pytest

@@ -8,13 +8,12 @@ Every density matrix is factor*sum_s c_s c_s^T with the occupied orbitals c_s of
 with the factor 2. With device 'cpu' the same code runs without a GPU, to check values.
 """
 import time
+import warnings
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 
 import numpy as np
 import torch
 from pyscf.df.addons import make_auxmol
-from pyscf.dft import gen_grid, radi
 from pyscf.scf import uhf
 from scipy.sparse import csr_matrix
 
@@ -22,41 +21,11 @@ from ..engine import _blocks, _cart_shells, BLK
 from .basis import F32, F64, Basis, Tables, free_memory, make_room
 from .functional import Functional
 from .library import Charges, ExchangePairs, load
+from .setup import partition_on
 
 NUCLEUS = 1e15   # exponent of the s function that stands for a nucleus
 K_SPLIT, J_SPLIT = .1, 1e-2  # bounds below which pairs are in single precision, for a tolerance of 1e-6 Hartree
 K_BYTES = 1.2*2**30          # for F and G of the blocks that the K kernels work on at a time
-
-
-@contextmanager
-def partition_on(dev):
-    """Within this, PySCF's grids get the weights of Becke's partition from the device."""
-    def weights(self, mol, tab=None, radii_adjust=None, atomic_radii=None, scheme=None, concat=True):
-        if radii_adjust is not radi.treutler_atomic_radii_adjust or scheme is not gen_grid.original_becke or not concat:
-            return before(self, mol, tab, radii_adjust, atomic_radii, scheme, concat)
-        at, n = mol.atom_coords(), mol.natm
-        f = radii_adjust(mol, atomic_radii)
-        shift = torch.as_tensor(np.array([[f(i, j, 0.) for j in range(n)] for i in range(n)], dtype=float), device=dev)
-        r, own = torch.as_tensor(at, device=dev), torch.eye(n, dtype=torch.bool, device=dev)
-        over = 1/(torch.cdist(r, r)+own)
-        coords, out, step = [], [], max(64, 2**28//(16*n*n))
-        for i in range(n):
-            x, v = tab[mol.atom_symbol(i)]
-            coords.append(x+at[i])
-            for a in range(0, len(x), step):
-                d = torch.linalg.norm(torch.as_tensor(coords[-1][a:a+step], device=dev)[:, None]-r, dim=-1)
-                g = (d[:, :, None]-d[:, None])*over
-                g = g+shift*(1-g*g)
-                for _ in range(3):
-                    g = (3-g*g)*g/2
-                p = torch.where(own, 1., (1-g)/2).prod(-1)
-                out.append(torch.as_tensor(v[a:a+step], device=dev)*p[:, i]/p.sum(-1))
-        return np.vstack(coords), torch.cat(out).cpu().numpy()
-    before, gen_grid.Grids.get_partition = gen_grid.Grids.get_partition, weights
-    try:
-        yield
-    finally:
-        gen_grid.Grids.get_partition = before
 
 
 class Clock:
@@ -76,7 +45,9 @@ class Clock:
 
 def sparse(a, dev):
     """A sparse matrix and its transpose, for products with dense ones."""
-    return [torch.as_tensor(np.ascontiguousarray(x), device=dev).to_sparse_csr() for x in (a, a.T)]
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', 'Sparse CSR')
+        return [torch.as_tensor(np.ascontiguousarray(x), device=dev).to_sparse_csr() for x in (a, a.T)]
 
 
 def symmetric_action(m, mc, c, s):
@@ -94,7 +65,7 @@ class Exchange:
         self.eng, self.dev, self.group = eng, basis.dev, group
         self.pairs = ExchangePairs(lib, eng)
         self.nc, self.c2s = self.pairs.nc, sparse(eng.c2s, self.dev)
-        self.chunk = min(eng.nblk, max(4, int(K_BYTES/(20*BLK*self.nc))//group)*group)  # blocks at a time
+        self.chunk = min(eng.nblk, max(1, int(K_BYTES/(20*BLK*self.nc))//group)*group)  # blocks at a time
         batches = [(eng.R[b:b+group].transpose(0, 2, 1).reshape(-1, 3).copy(), [len(eng.R[b:b+group])*BLK]) for b in range(0, eng.nblk, group)]
         self.w = torch.as_tensor(eng.w, device=self.dev)
         w = [self.w[b:b+group].ravel() for b in range(0, eng.nblk, group)]
@@ -392,20 +363,26 @@ class Device:
         conv_grad = conv**.5 if conv_grad is None else conv_grad
         tight = min(1., conv/1e-6)**.5
         k_split, j_split = K_SPLIT*tight, J_SPLIT*tight
-        dm0 = np.asarray(dm0)
         cs, orthonormal = [], False
-        for d in dm0.reshape(-1, *dm0.shape[-2:]):  # d = factor c c^T
+        if self.factor == 2 and np.ndim(getattr(dm0, 'mo_coeff', None)) == 2:
+            keep = dm0.mo_occ > 0
+            cs.append(torch.as_tensor(dm0.mo_coeff[:, keep]*(dm0.mo_occ[keep]/2)**.5, device=dev))
+        for d in np.asarray(dm0).reshape(-1, *dm0.shape[-2:]) if not cs else ():  # d = factor c c^T
             e, u = torch.linalg.eigh(torch.as_tensor(d/self.factor, device=dev))
             cs.append((u*e.clamp(min=0).sqrt())[:, e > 1e-9])
         enuc, diis = self.mol.energy_nuc(), DIIS(self.store)
         j, last_d, last, ready, g, start = 0, 0, None, False, None, time.time()
+        exact = False
         for it in range(1, cycles+2):
+            if conv < 1e-7 and g is not None and g < 1e-3 and not exact:  # a tolerance that is below the errors of single precision
+                exact, j, last_d = True, 0, 0
+                if conv < 1e-9:
+                    k_split = j_split = 0.
             d = self.factor*sum(c @ c.T for c in cs)
             j = j+self.coulomb(d-last_d, j_split, clock)
             last_d = d
             del d
             near = g is not None and g < .05
-            exact = conv < 1e-7 and g is not None and g < 1e-3
             energy, electrons, fs = self.fock(cs, orthonormal, j, k_split if near or exact else max(k_split, 1.), clock,
                                               2 if exact else int(g is not None and g < .01), exact)
             energy += enuc

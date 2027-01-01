@@ -29,6 +29,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+cuda = ["torch>=2.4"]
 test = ["pytest"]
 
 [project.urls]

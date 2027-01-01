@@ -1,0 +1,92 @@
+"""gridk.cuda without a GPU: the same code on the CPU against the rest of gridk, whose values are tested elsewhere."""
+import shutil
+import sys
+
+import numpy as np
+import pytest
+from pyscf import dft, gto
+from pyscf.dft.gen_grid import becke_lko, original_becke
+
+import gridk
+
+torch = pytest.importorskip('torch')
+if sys.platform != 'linux' or not shutil.which('c++'):
+    pytest.skip('needs a compiler with OpenMP', allow_module_level=True)
+from gridk.cuda import basis, cosx, scf  # noqa: E402
+from gridk.cuda.setup import partition_on  # noqa: E402
+
+XYZ = 'O 0 0 0; C 0 .2 1.2; H .9 .3 1.8; H -.9 .3 1.8'
+
+
+@pytest.fixture(autouse=True, scope='module')
+def _library(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as m:
+        m.setenv('GRIDK_CACHE', str(tmp_path_factory.mktemp('cache')))
+        yield
+
+
+def pair(xc, spin=0, basis='def2-svp', atom=XYZ, conv=1e-11):
+    """The same calculation on the CPU and with the code for the GPU."""
+    mol = gto.M(atom=atom, basis=basis, charge=spin, spin=spin, verbose=0)
+    for make, options in ((gridk.cosx, {}), (cosx, {'device': 'cpu'})):
+        mf = mol.HF() if xc == 'hf' else mol.KS(xc=xc)
+        if xc != 'hf':
+            mf.grids.level = 0
+        mf.conv_tol = conv
+        yield make(mf, level=0, **options)
+
+
+# Every operator, kind of functional and number of spins. TZVPD brings f functions, and iodine h functions for fitting
+# and a pseudopotential.
+@pytest.mark.parametrize('xc,spin,basis,atom', [
+    ('wb97x', 0, 'def2-tzvpd', 'O 0 0 0; H 0 .76 .59; H 0 -.76 .59'), ('m062x', 1, 'def2-svp', XYZ), ('hf', 0, 'def2-svp', 'H 0 0 0; I .1 .2 1.6'),
+    ('pbe', 0, 'def2-svp', XYZ)])
+def test_energy_and_forces(xc, spin, basis, atom):
+    ref, mf = pair(xc, spin, basis, atom)
+    assert abs(mf.kernel()-ref.kernel()) < 1e-7 and mf.converged
+    assert abs(np.array(mf.mo_energy)-ref.mo_energy).max() < 2e-6
+    assert np.array_equal(mf.mo_occ, ref.mo_occ)
+    g, g_ref = mf.nuc_grad_method(), ref.nuc_grad_method()
+    assert abs(g.kernel()-g_ref.kernel()).max() < 2e-6
+
+
+def test_little_memory(monkeypatch):
+    """Nothing is kept, K takes its blocks in parts, and the orbitals come from single precision."""
+    _, mf = pair('wb97x')
+    e, g = mf.kernel(), mf.nuc_grad_method().kernel()
+    for m in (basis, scf):
+        monkeypatch.setattr(m, 'free_memory', lambda dev: 0)
+    monkeypatch.setattr(scf, 'K_BYTES', 1e6)
+    monkeypatch.setattr(scf.Orbitals, 'small', 0)
+    _, mf = pair('wb97x')
+    assert abs(mf.kernel()-e) < 1e-7
+    assert mf._gpu.store == 'cpu' and not any(mf._gpu.exchange.tables.kept) and mf._gpu.exchange.chunk < mf._gpu.exchange.eng.nblk
+    assert abs(mf.nuc_grad_method().kernel()-g).max() < 2e-6
+
+
+@pytest.mark.parametrize('scheme', [original_becke, becke_lko])
+def test_weights_of_the_grid(scheme):
+    # the last atom is far away, so that its share is dropped in single precision
+    grids = dft.gen_grid.Grids(gto.M(atom=XYZ+'; He 0 0 30', verbose=0))
+    grids.level, grids.becke_scheme = 0, scheme
+    ref = grids.build().weights
+    with partition_on('cpu'):
+        assert abs(grids.build().weights-ref).max() < 1e-11*abs(ref).max()
+
+
+def test_scanner_follows_the_geometry():
+    _, mf = pair('pbe')
+    scan = mf.nuc_grad_method().as_scanner()
+    scan(mf.mol)
+    moved = mf.mol.set_geom_(mf.mol.atom_coords()*1.02, unit='B', inplace=False)
+    e, g = scan(moved)
+    fresh = next(pair('pbe', atom='; '.join(f'{moved.atom_symbol(i)} {x} {y} {z}' for i, (x, y, z) in enumerate(moved.atom_coords(unit='Angstrom')))))
+    assert abs(e-fresh.kernel()) < 1e-7 and abs(g-fresh.nuc_grad_method().kernel()).max() < 2e-6
+
+
+def test_refuses_what_it_cannot_do():
+    mol = gto.M(atom='He', basis='def2-svp', verbose=0)
+    with pytest.raises(NotImplementedError):
+        cosx(mol.ROHF())
+    with pytest.raises(NotImplementedError):
+        cosx(mol.KS(xc='wb97m-v'), device='cpu').kernel()

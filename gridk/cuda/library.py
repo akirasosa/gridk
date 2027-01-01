@@ -20,16 +20,14 @@ def build(operator, dev='cuda'):
     """Compile the library for operator 0, 1/r; 1, erf(w r)/r; or 2, a/r + b erf(w r)/r. Returns its path.
 
     It is kept in $GRIDK_CACHE, by default ~/.cache/gridk. $NVCC can name the compiler."""
-    if dev == 'cpu':  # to check values without a GPU
-        cmd = [os.environ.get('CXX', 'c++'), '-std=c++20', '-O3', '-march=native', '-ffp-contract=fast', '-fopenmp', '-fPIC', '-shared', '-w', '-x', 'c++']
-        made_for = ''
+    if dev == 'cpu':  # to check values without a GPU; optimization would take a minute
+        cmd = [os.environ.get('CXX', 'c++'), '-std=c++20', '-O0', '-fopenmp', '-fPIC', '-shared', '-w', *os.environ.get('CXXFLAGS', '').split(), '-x', 'c++']
     else:
         nvcc = os.environ.get('NVCC') or shutil.which('nvcc') or '/usr/local/cuda/bin/nvcc'
         if not shutil.which(nvcc):
             raise RuntimeError('gridk.cuda compiles its kernels on first use and needs nvcc from the CUDA toolkit; set NVCC to its path')
         import torch
-        made_for = 'sm_%d%d' % torch.cuda.get_device_capability()
-        cmd = [nvcc, '-std=c++17', '-O3', f'-arch={made_for}', '-Xcompiler', '-fPIC', '-shared', '-w']
+        cmd = [nvcc, '-std=c++17', '-O3', '-arch=sm_%d%d' % torch.cuda.get_device_capability(), '-Xcompiler', '-fPIC', '-shared', '-w']
     cmd.append(f'-DOPERATOR={operator}')
     h = hashlib.sha256(' '.join(cmd).encode())
     for f in sorted(os.listdir(_SRC)):
