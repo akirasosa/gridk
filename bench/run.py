@@ -70,7 +70,7 @@ def bench_scf(mol, a):
         mf = mol.KS(xc=a.xc)
         mf.grids.level = a.xc_level
     if a.method == 'gridk':
-        mf = gridk.cosx(mf, level=a.level, tol=a.tol)
+        mf = gridk.cosx(mf, level=a.level, tol=a.tol, two_grids=not a.one_grid)
     elif a.method == 'sgx':
         mf = pyscf_sgx(mf, a.level)
     else:
@@ -79,26 +79,30 @@ def bench_scf(mol, a):
         mf.chkfile = a.chkfile
         if os.path.exists(a.chkfile):
             mf.init_guess = 'chkfile'
-    spent = {'J': 0., 'K': 0.}
-    if a.method == 'gridk':
-        build = mf.with_df.get_jk
+    spent = {'J': 0., 'K': 0., 'XC': 0.}
 
-        def timed(dm, hermi=1, vhfopt=None, with_j=True, with_k=True, *args, **kw):
-            t0 = time.perf_counter()
-            vj = build(dm, hermi, vhfopt, True, False, *args, **kw)[0] if with_j else None
-            t1 = time.perf_counter()
-            vk = build(dm, hermi, vhfopt, False, True, *args, **kw)[1] if with_k else None
-            spent['J'] += t1-t0
-            spent['K'] += time.perf_counter()-t1
-            return vj, vk
-        mf.with_df.get_jk = timed
+    def timed(owner, name, part):
+        f = getattr(owner, name)
+
+        def g(*args, **kw):
+            t = time.perf_counter()
+            try:
+                return f(*args, **kw)
+            finally:
+                spent[part] += time.perf_counter()-t
+        setattr(owner, name, g)
+    if a.method == 'gridk':
+        timed(Coulomb, 'get_j', 'J')
+        timed(gridk.Engine, 'get_k', 'K')
+    if a.xc != 'hf':
+        timed(mf._numint, 'nr_rks', 'XC')
     start = time.perf_counter()
     mf.callback = lambda e: print(f"{e['cycle']+1:3d} {e['e_tot']:.8f} gradient {e['norm_gorb']:.1e} "
                                   f"{time.perf_counter()-start:.0f} s", flush=True)
     mf.conv_tol, mf.max_cycle = a.conv_tol, a.max_cycle
     mf.kernel()
     print(f'{a.method} {a.xc}: converged {mf.converged}, E {mf.e_tot:.8f}, {time.perf_counter()-start:.1f} s'
-          + (f" (J {spent['J']:.1f}, K {spent['K']:.1f})" if spent['K'] else ''))
+          + ''.join(f', {k} {t:.1f}' for k, t in spent.items() if t))
 
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -111,6 +115,7 @@ p.add_argument('--repeat', type=int, default=2, help='k and j: report the shorte
 p.add_argument('--compare', action='store_true', help="k and j: also time PySCF's own code")
 p.add_argument('--with', dest='method', choices=['gridk', 'sgx', 'df'], default='gridk', help='scf: method for J and K')
 p.add_argument('--xc', default='wb97x', help='scf: functional, or hf')
+p.add_argument('--one-grid', action='store_true', help='scf: no coarse grids in the first steps')
 p.add_argument('--xc-level', type=int, default=1, help='scf: PySCF grid level for the functional')
 p.add_argument('--conv-tol', type=float, default=1e-6)
 p.add_argument('--max-cycle', type=int, default=50)
