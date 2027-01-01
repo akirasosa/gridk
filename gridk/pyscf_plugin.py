@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 
 import numpy as np
-from pyscf import lib, scf
+from pyscf import dft, lib, scf
 from pyscf.scf import dhf, ghf
 from pyscf.df.addons import make_auxmol
 from pyscf.lib import logger
@@ -131,8 +131,118 @@ _PLAIN = {'pyscf.'+m for m in ('scf.hf', 'scf.uhf', 'scf.rohf', 'dft.rks', 'dft.
                                'dft.rks_symm', 'dft.uks_symm', 'df.df_jk')}
 
 
+# Orbital gradient, per square root of the number of atoms, at which the first fine step is taken. The error of
+# PySCF's level 0 grids is about as large, so more steps on them alone would be wasted.
+_SWITCH = .02
+# The part of the orbital gradient at a fine step that the coarse grids get wrong afterwards. It was 0.010 to
+# 0.013 for paracetamol and ibuprofen with wB97X/def2-TZVPD.
+_MODEL_ERROR = .01
+
+
+class _TwoGrids:
+    """Coarse grids during an SCF, corrected at a few densities D0 with the grids that the user asked for:
+
+        F(D) = F_coarse(D) + F_fine(D0) - F_coarse(D0)
+
+    Energy and Fock matrix stay consistent, and the error is of second order in D - D0."""
+
+    def __init__(self, mf):
+        fine = mf.with_df
+        df = GridK(fine.mol, fine._auxbasis)
+        df.verbose, df.stdout, df.max_memory, df.tol, df.fit_ovlp = fine.verbose, fine.stdout, fine.max_memory, fine.tol, fine.fit_ovlp
+        df.grids_level_i = df.grids_level_f = 0
+        df.optk = df.dfj = True
+        self.grids = {'with_df': fine if fine.grids_level_f == 0 else df}
+        for name in ('grids', 'nlcgrids') if isinstance(mf, scf.hf.KohnShamDFT) else ():
+            g = self.grids[name] = getattr(mf, name)
+            if g.level > 0 or g.atom_grid:
+                g = self.grids[name] = dft.gen_grid.Grids(mf.mol)
+                g.verbose, g.stdout, g.level = mf.verbose, mf.stdout, 0
+        self.useful = any(g is not getattr(mf, name) for name, g in self.grids.items())
+        self.fine_next = False
+        self.last_is_fine = False
+        self.failed = False            # the last step, on the fine grids, was not converged
+        self.correction = None         # Fock matrix, density matrix D0, energy at D0
+        self.gradient0 = None          # gradient at D0
+
+    def veff(self, mf, mol, dm, hermi):
+        fine, df = mf.with_df, self.grids['with_df']
+        if fine is not df and fine._can_fit():
+            df._coulomb, df.auxmol = fine._coulomb, fine.auxmol
+        with lib.temporary_env(mf, **self.grids):
+            coarse = mf._full_veff(mol, dm, hermi=hermi)
+        self.last_is_fine, self.fine_next = self.fine_next, False
+        if self.last_is_fine:
+            fine = mf._full_veff(mol, dm, hermi=hermi)
+            self.correction = np.asarray(fine)-np.asarray(coarse), np.array(dm), _energy(fine, dm)-_energy(coarse, dm)
+            self.gradient0 = None
+            return fine
+        if self.correction is None:
+            return coarse
+        df, d0, e0 = self.correction
+        veff = lib.tag_array(np.asarray(coarse)+df, **coarse.__dict__)
+        veff.shift = e0 + np.vdot(df, dm-d0) + _energy(coarse, dm) - _energy(veff, dm)
+        return veff
+
+    def converged(self, mf, envs):
+        """The test of PySCF's SCF, which also plans the next step."""
+        de, tol, gtol = abs(envs['e_tot']-envs['last_hf_e']), envs['conv_tol'], envs['conv_tol_grad']
+        g = envs['norm_gorb']
+        if envs['scf_conv']:           # the extra cycle at the end, on the fine grids
+            ok = bool(de < tol or g < gtol)
+            self.failed = not ok
+            return ok
+        if self.last_is_fine:
+            self.gradient0 = g
+        ok = bool(de < tol and g < gtol)
+        if self.correction is None:
+            self.fine_next = ok or g < _SWITCH*mf.mol.natm**.5
+            return False
+        error = _MODEL_ERROR*self.gradient0
+        self.fine_next = not self.last_is_fine and (ok or gtol < error and g < 2*error)
+        if ok and envs['conv_check']:
+            self.fine_next = True
+            return True
+        return ok and self.last_is_fine
+
+
+def _energy(veff, dm):
+    """Two-electron and exchange-correlation energy that PySCF takes from veff."""
+    return veff.ecoul+veff.exc if hasattr(veff, 'exc') else np.vdot(veff, dm)*.5
+
+
 class _GridKSCF:
     __name_mixin__ = 'GridK'
+    _keys = {'two_grids'}
+    _two = None  # state of the running SCF
+
+    def scf(self, dm0=None, **kwargs):
+        # a test of convergence from elsewhere, such as that of smearing, would end the SCF on the coarse grids
+        two = _TwoGrids(self) if self.two_grids and self.max_cycle > 0 and self.check_convergence is None else None
+        if two is None or not two.useful:
+            return super().scf(dm0, **kwargs)
+        with lib.temporary_env(self, _two=two, check_convergence=lambda envs: two.converged(self, envs)):
+            super().scf(dm0, **kwargs)
+        if two.failed:
+            super().scf(self.make_rdm1(), **kwargs)
+        elif not two.last_is_fine:     # out of cycles: no energy of other grids than those asked for
+            self.e_tot = self.energy_tot(self.make_rdm1())
+        return self.e_tot
+
+    kernel = lib.alias(scf, alias_name='kernel')
+
+    def get_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
+        if self._two is None:
+            return self._full_veff(mol, dm, dm_last, vhf_last, hermi)
+        return self._two.veff(self, self.mol if mol is None else mol, self.make_rdm1() if dm is None else dm, hermi)
+
+    def _full_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
+        return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
+
+    def energy_elec(self, dm=None, h1e=None, vhf=None):
+        e, e2 = super().energy_elec(dm, h1e, vhf)
+        shift = getattr(vhf, 'shift', 0.)
+        return e+shift, e2+shift
 
     def nuc_grad_method(self):
         # PySCF replaces the gradient of the object that was converted, so refuse if that one was special
@@ -156,18 +266,19 @@ class _GridKSCF:
 class _GridKKS(_GridKSCF):
     """Range-separated functionals: one pass for the short- and long-range exchange."""
 
-    def get_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
+    def _full_veff(self, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
         omega, long, short = self._numint.rsh_and_hybrid_coeff(self.xc, spin=self.mol.spin)
         if long == short or long == 0 or short == 0 or hermi != 1:
-            return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
+            return super()._full_veff(mol, dm, dm_last, vhf_last, hermi)
         with self.with_df.combined(omega, short, long):
-            return super().get_veff(mol, dm, dm_last, vhf_last, hermi)
+            return super()._full_veff(mol, dm, dm_last, vhf_last, hermi)
 
 
-def cosx(mf, level=1, auxbasis=None, tol=1e-9):
+def cosx(mf, level=1, auxbasis=None, tol=1e-9, two_grids=True):
     """Return a copy of mf that builds J (by density fitting) and K (on a grid) with gridk.
 
     level: PySCF's SGX grid level, 0 to 4.
+    two_grids: take most SCF steps on coarse grids, for K and the functional, and the last one on those asked for.
     """
     if not isinstance(mf, scf.hf.SCF):
         raise TypeError('an SCF object is needed')
@@ -181,7 +292,7 @@ def cosx(mf, level=1, auxbasis=None, tol=1e-9):
     df.optk = df.dfj = True
     mf.with_df = df
     # Full builds: with increments, the dropped terms of successive steps add up and slow convergence.
-    mf.rebuild_nsteps = 1
+    mf.rebuild_nsteps, mf.two_grids = 1, two_grids
     if isinstance(mf, _GridKSCF):
         return mf
     mixin = _GridKKS if isinstance(mf, scf.hf.KohnShamDFT) else _GridKSCF

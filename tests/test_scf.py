@@ -2,9 +2,10 @@
 import numpy as np
 import pytest
 from pyscf import gto
+from pyscf.scf import addons
 from pyscf.sgx import sgx
 
-from gridk import cosx
+from gridk import cosx, pyscf_plugin
 
 XYZ = 'C 0 .4 0; O 1.2 .2 0; N -.95 -.55 0; H -.4 1.44 0; H -.7 -1.5 0; H -1.95 -.4 0'
 
@@ -31,6 +32,56 @@ def test_energy(xc, charge):
     mf = cosx(make(), level=0).run(conv_tol=1e-9)
     assert ref.converged and mf.converged
     assert abs(mf.e_tot-ref.e_tot) < 1e-8
+
+
+def count_steps(mf):
+    """A list that receives the grid level of K at every step of mf."""
+    steps, step = [], mf._full_veff
+
+    def counted(*args, **kwargs):
+        steps.append(mf.with_df.grids_level_f)
+        return step(*args, **kwargs)
+    mf._full_veff = counted
+    return steps
+
+
+@pytest.mark.parametrize('xc,charge,conv_check', [('HF', 1, True), ('wB97X', 0, True), ('wB97M-V', 1, False)])
+def test_coarse_steps_do_not_change_the_energy(xc, charge, conv_check):
+    mol = gto.M(atom=XYZ, basis='def2-svpd', charge=charge, spin=charge, verbose=0)
+    make = mol.HF if xc == 'HF' else lambda: mol.KS(xc=xc)
+    ref = cosx(make(), two_grids=False).run(conv_tol=1e-9)
+    mf = cosx(make())
+    mf.conv_check = conv_check
+    steps = count_steps(mf)
+    mf.run(conv_tol=1e-9)
+    assert ref.converged and mf.converged
+    assert abs(mf.e_tot-ref.e_tot) < 1e-8
+    assert steps.count(1) <= 4 < steps.count(0) and steps[-1] == 1
+
+
+def test_scf_goes_on_if_the_last_fine_step_is_not_converged(monkeypatch):
+    monkeypatch.setattr(pyscf_plugin, '_MODEL_ERROR', 0.)
+    mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
+    mf = cosx(mol.HF())
+    steps = count_steps(mf)
+    mf.run(conv_tol=1e-12, conv_tol_grad=1e-7)
+    assert mf.converged and steps.count(1) > 2
+    assert np.linalg.norm(mf.get_grad(mf.mo_coeff, mf.mo_occ)) < 1e-6
+
+
+def test_an_unfinished_scf_returns_an_energy_of_the_fine_grids():
+    mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
+    mf = cosx(mol.HF()).run(max_cycle=2)
+    assert not mf.converged
+    assert abs(mf.e_tot-mf.energy_tot(mf.make_rdm1())) < 1e-10
+
+
+def test_another_convergence_test_keeps_the_fine_grids():
+    mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)
+    mf = addons.smearing(cosx(mol.HF()), sigma=.01)
+    steps = count_steps(mf)
+    mf.run()
+    assert mf.converged and set(steps) == {1}
 
 
 def test_exact_exchange_and_reset():
