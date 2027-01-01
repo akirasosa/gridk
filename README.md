@@ -7,19 +7,20 @@ Range-separated hybrid functionals with large basis sets are a common choice for
 drug-like molecules, and for the reference data of machine-learned force fields:
 the OMol25 set uses ωB97M-V/def2-TZVPD and SPICE uses ωB97M-D3(BJ)/def2-TZVPPD.
 Exact exchange makes these calculations slow. gridk computes the exchange matrix
-K and the Coulomb matrix J with generated kernels, and leaves the rest to PySCF.
+K and the Coulomb matrix J with generated kernels, integrates the functional on
+compact groups of grid points, and leaves the rest to PySCF.
 
 A whole ωB97X/def2-TZVPD energy on 4 cores of a server CPU:
 
 | Molecule | Atoms | Basis functions | Time with gridk |
 |---|---|---|---|
-| Ibuprofen | 33 | 723 | 1.5 min |
-| Imatinib | 68 | 1651 | 8.5 min |
-| Rapamycin | 144 | 3155 | 59 min |
+| Ibuprofen | 33 | 723 | 50 s |
+| Imatinib | 68 | 1651 | 5 min |
+| Rapamycin | 144 | 3155 | 32 min |
 
 For ibuprofen, PySCF alone takes 2.5 minutes with density fitting and 11 minutes
-with its own seminumerical exchange. An Apple M1 laptop with gridk takes 1.7
-minutes. These runs use a coarser functional grid and a looser convergence limit
+with its own seminumerical exchange. An Apple M1 laptop took 1.7
+minutes with gridk 0.2. These runs use a coarser functional grid and a looser convergence limit
 than PySCF's defaults, see [Speed](#speed).
 
 ## Use
@@ -81,7 +82,7 @@ range separation, and so do PySCF's interfaces to geometry optimizers.
 
 ## Options
 
-`cosx(mf, level=1, auxbasis=None, tol=1e-9)`
+`cosx(mf, level=1, auxbasis=None, tol=1e-9, two_grids=True)`
 
 - `level`: PySCF's grid level for K, 0 (coarse) to 4. Level 0 takes about half
   the time of level 1.
@@ -89,6 +90,10 @@ range separation, and so do PySCF's interfaces to geometry optimizers.
 - `tol`: contributions to K below this size are skipped. Large molecules with
   diffuse functions need the default. At 1e-7 the noise in the orbital gradient
   can stop the SCF from converging.
+- `two_grids`: take most SCF steps on PySCF's level 0 grids, both for K and for the
+  functional. The result belongs to the grids asked for, see
+  [How it works](#how-it-works). If `mf` has its own convergence test, as with
+  smearing, all steps use the fine grids.
 
 `gridk.num_threads(n)` or the variable `GRIDK_NUM_THREADS` sets the number of
 threads. By default it follows PySCF. The macOS wheels of PySCF have no OpenMP;
@@ -125,9 +130,13 @@ Level 1, the default, takes 1.7 to 1.9 times as long for K. PySCF's own
 seminumerical K takes 13 s for ibuprofen at level 0 and 26 s at level 1. Times
 vary by about 10% between runs.
 
-The rest of an iteration is mostly the exchange-correlation potential, which
-PySCF computes. In the rapamycin run above, all of it together takes about as
-long as J and K.
+The matrix of the ωB97X functional takes 1.2 s for ibuprofen and 3.3 s for imatinib at
+PySCF's grid level 1. PySCF takes 4 s and 17 s.
+
+Coarse grids in the first steps save most where the fine ones are costly and the limit is
+tight: with PySCF's defaults for the functional, ibuprofen takes 75 s instead of 106 s.
+With the settings of the first table they save 17% for ibuprofen and 5% for imatinib,
+because K on level 0 still takes half the time of level 1 and there are a few more steps.
 
 To repeat the measurements after installing gridk, run from the source folder:
 
@@ -155,6 +164,13 @@ were built from SMILES with RDKit and relaxed with the MMFF force field.
   recurrence gives all the integrals that are needed. They are recomputed in
   every iteration, so memory grows only with the square of the basis size.
 - A range-separated functional needs one pass over the grid, not two.
+- Most SCF steps use coarse grids, with the Fock matrix
+  F_coarse(D) + F_fine(D0) - F_coarse(D0). The correction is taken once when the
+  coarse grids dominate the error, and again later for tight convergence. What is left
+  is of second order in D - D0. A converged SCF ends with a full step on the fine grids;
+  it goes on there if that step is not converged.
+- For the functional, points are sorted into groups of 512 neighbours. Only the basis
+  functions that reach a group take part, in dense matrix products.
 - The forces use the same recipe with [e|0] one degree lower and higher. The
   product of the two density factors is formed first, so each force component is
   one sum over [e|0] (`tools/gen_grad.py`, `tools/gen_jgrad.py`).
