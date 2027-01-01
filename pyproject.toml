@@ -4,14 +4,21 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gridk"
-version = "0.2.0.dev0"
-description = "Fast exact exchange and Coulomb matrices for PySCF on CPUs"
+version = "0.2.0"
+description = "Fast exact exchange and Coulomb matrices, and their forces, for PySCF on CPUs"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Akira Sosa" }]
 requires-python = ">=3.10"
-dependencies = ["numpy", "scipy", "threadpoolctl", "pyscf>=2.15,<2.16"]
+dependencies = [
+    "numpy",
+    "scipy",
+    "threadpoolctl",
+    "pyscf>=2.15,<2.16",
+    # PySCF 2.15.1 has no wheel for Apple silicon.
+    "pyscf!=2.15.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 classifiers = [
     "Programming Language :: C",
     "Programming Language :: C++",
