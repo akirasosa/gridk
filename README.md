@@ -14,13 +14,13 @@ A whole ωB97X/def2-TZVPD energy on 4 cores of a server CPU:
 
 | Molecule | Atoms | Basis functions | Time with gridk |
 |---|---|---|---|
-| Ibuprofen | 33 | 723 | 1.5 min |
-| Imatinib | 68 | 1651 | 8.5 min |
-| Rapamycin | 144 | 3155 | 59 min |
+| Ibuprofen | 33 | 723 | 50 s |
+| Imatinib | 68 | 1651 | 5 min |
+| Rapamycin | 144 | 3155 | 32 min |
 
 For ibuprofen, PySCF alone takes 2.5 minutes with density fitting and 11 minutes
-with its own seminumerical exchange. An Apple M1 laptop with gridk takes 1.7
-minutes. These runs use a coarser functional grid and a looser convergence limit
+with its own seminumerical exchange. An Apple M1 laptop took 1.7
+minutes with gridk 0.2. These runs use a coarser functional grid and a looser convergence limit
 than PySCF's defaults, see [Speed](#speed).
 
 ## Use
@@ -130,9 +130,13 @@ Level 1, the default, takes 1.7 to 1.9 times as long for K. PySCF's own
 seminumerical K takes 13 s for ibuprofen at level 0 and 26 s at level 1. Times
 vary by about 10% between runs.
 
-The rest of an iteration is mostly the exchange-correlation potential, which
-PySCF computes. In the rapamycin run above, all of it together takes about as
-long as J and K.
+The matrix of the ωB97X functional takes 1.2 s for ibuprofen and 3.3 s for imatinib at
+PySCF's grid level 1. PySCF takes 4 s and 17 s.
+
+Coarse grids in the first steps save most where the fine ones are costly and the limit is
+tight: with PySCF's defaults for the functional, ibuprofen takes 75 s instead of 106 s.
+With the settings of the first table they save 17% for ibuprofen and 5% for imatinib,
+because K on level 0 still takes half the time of level 1 and there are a few more steps.
 
 To repeat the measurements after installing gridk, run from the source folder:
 

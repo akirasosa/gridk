@@ -208,11 +208,8 @@ class _TwoGrids:
             self.fine_next = ok or g < _SWITCH*mf.mol.natm**.5
             return False
         error = _MODEL_ERROR*self.gradient0
-        self.fine_next = not self.last_is_fine and (ok or gtol < error and g < 2*error)
-        if ok and envs['conv_check']:
-            self.fine_next = True
-            return True
-        return ok and self.last_is_fine
+        self.fine_next = ok or not self.last_is_fine and gtol < error and g < 2*error
+        return ok and (self.last_is_fine or envs['conv_check'])
 
 
 def _energy(veff, dm):
