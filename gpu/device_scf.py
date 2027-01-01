@@ -150,6 +150,8 @@ class Exchange:
                 psi.append(f)
                 self.F[b-b0:e-b0] = 2*(r @ f.to(T).T).reshape(self.nc, e-b, BLK).transpose(0, 1)
             self.G.zero_()
+            if self.dev == 'cuda' and len(self.chunks) > 1:
+                torch.cuda.empty_cache()
             clock('K products')
             self.lib.run(self.h, b1-b0, _ptr(self.eng.R[b0:b1]), None, self.F.data_ptr(), self.G.data_ptr(), None, None, _ptr(self.wmax[b0:b1]), self.eng.thr, 1)
             clock('K integrals')
@@ -192,12 +194,13 @@ class Functional:
                 at += k
         self.w = torch.as_tensor(grids.weights[np.concatenate(order)], device=self.dev)
 
-    def __call__(self, c, n, clock, exact=F32):
+    def __call__(self, c, n, clock, exact=F32, rough=False):
         rho = []
         for x, ix, _ in self.parts:
             f = x.to(exact) @ c[ix].to(exact)
             f = f.to(F64)
-            f[0] = x[0].to(F64) @ c[ix]
+            if not rough:  # the energy depends most on the density itself
+                f[0] = x[0].to(F64) @ c[ix]
             r = 2*(f*f[0]).sum(-1)
             r[1:] *= 2
             rho.append(r)
@@ -302,10 +305,12 @@ def scf(mol, library, dev='cuda', conv=1e-6, k_split=.1, j_split=1e-2, level=1, 
     clock('eigen')
     d, j, dj, hist, last, ready, g = 2*c @ c.T, 0, 0, [], None, False, None
     for it in range(1, cycles+1):
+        if dev == 'cuda' and mol.natm > 100:
+            torch.cuda.empty_cache()  # the library allocates from the same memory
         j = j+coulomb(d-dj, j_split, clock)
         dj = d
         k = exchange(c, s if orthonormal else None, k_split if k_split == 0 or g is not None and g < .05 else max(k_split, 1.), clock)
-        exc, n, vxc = functional(c, len(s), clock, F64 if g is not None and g < polish else F32)
+        exc, n, vxc = functional(c, len(s), clock, F64 if g is not None and g < polish else F32, g is None or g > .01)
         f = h+j-k*(short/2)+vxc
         energy = float((h*d).sum()+(j*d).sum()/2-(k*d).sum()*short/4)+exc+enuc
         g = None
