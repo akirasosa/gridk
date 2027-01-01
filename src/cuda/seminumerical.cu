@@ -203,7 +203,13 @@ __global__ void tables(const float *f, const double *d, const double *e) { table
 bool failed;
 void check(int e, int line) { if (e && !failed) { fprintf(stderr, "cuda error %d (%s) at line %d\n", e, cudaGetErrorString(cudaError_t(e)), line); failed = true; } }
 #define CHECK(e) check(e, __LINE__)
-template <class T> T *take(size_t n) { void *p = nullptr; CHECK(cudaMalloc(&p, n * sizeof(T) + 8)); return (T *)p; }
+// PyTorch keeps memory that it freed, and only gives it back by itself when its own allocations fail; reclaim asks for it.
+void (*reclaim)();
+template <class T> T *take(size_t n) {
+  void *p = nullptr; int e = cudaMalloc(&p, n * sizeof(T) + 8);
+  if (e == cudaErrorMemoryAllocation) { cudaGetLastError(); reclaim(); e = cudaMalloc(&p, n * sizeof(T) + 8); }  // the first call clears the error
+  CHECK(e); return (T *)p;
+}
 void drop(void *p) { if (p) cudaFree(p); }
 template <class T> T *up(const T *h, size_t n) { T *p = take<T>(n); if (!failed) CHECK(cudaMemcpy(p, h, n * sizeof(T), cudaMemcpyHostToDevice)); return p; }
 template <class T> void down(T *h, const T *p, size_t n) { if (!failed) CHECK(cudaMemcpy(h, p, n * sizeof(T), cudaMemcpyDeviceToHost)); }
@@ -301,11 +307,12 @@ extern "C" {
 // Whether anything went wrong since the last call.
 int gpu_failed() { const bool f = failed; failed = false; return f; }
 // Tables of the Boys functions, for both kinds of integrals.
-void gpu_init() {
+void gpu_init(void (*give_back)()) {
   constexpr int NL = 2 * LMAX + JAUX + 2;  // the forces of J need one more
   std::vector<double> bd(NL * NT * 8); std::vector<float> bf(NL * NT * 5);
   for (int L = 0; L < NL; L++) for (int i = 0; i < NT; i++) { memcpy(&bd[(L * NT + i) * 8], boysrow[L][i], 64); shorten(boysrow[L][i], &bf[(L * NT + i) * 5]); }
 #ifdef __CUDACC__
+  reclaim = give_back;
   tables<<<1, 1>>>(up(bf.data(), bf.size()), up(bd.data(), bd.size()), up(expgrid, NT)); finish();
 #else
   host_f = bf; host_d = bd;

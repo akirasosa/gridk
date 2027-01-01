@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 import numpy as np
+import torch
 
 from ..engine import _cart_shells, _ptr
 
@@ -27,7 +28,6 @@ def build(operator, dev='cuda'):
         nvcc = os.environ.get('NVCC') or shutil.which('nvcc') or '/usr/local/cuda/bin/nvcc'
         if not shutil.which(nvcc):
             raise RuntimeError('gridk.cuda compiles its kernels on first use and needs nvcc from the CUDA toolkit; set NVCC to its path')
-        import torch
         cmd = [nvcc, '-std=c++17', '-O3', '-arch=sm_%d%d' % torch.cuda.get_device_capability(), '-Xcompiler', '-fPIC', '-shared', '-w']
     cmd.append(f'-DOPERATOR={operator}')
     h = hashlib.sha256(' '.join(cmd).encode())
@@ -61,7 +61,9 @@ class Library:
         so.gpu_j_density.argtypes = so.gpu_j_potential.argtypes = [_p, _p, _p, _d, _d]
         so.gpu_j_force.argtypes = [_p, _p, _p, _i, _i, _p, _p, _d, _d]
         so.gpu_j_destroy.argtypes, so.gpu_j_bytes.argtypes, so.gpu_j_bytes.restype = [_p], [_p], ct.c_longlong
-        so.gpu_init()
+        self._reclaim = ct.CFUNCTYPE(None)(torch.cuda.empty_cache)  # kept, as the library calls it when it runs out of memory
+        so.gpu_init.restype, so.gpu_init.argtypes = None, [ct.CFUNCTYPE(None)]
+        so.gpu_init(self._reclaim)
         self.check()
 
     def check(self):
@@ -71,7 +73,6 @@ class Library:
 
 def load(operator, dev='cuda'):
     if dev != 'cpu':
-        import torch
         if dev != 'cuda' or torch.cuda.current_device():  # the tables of the library are on one device
             raise NotImplementedError('a GPU other than the first; choose it with CUDA_VISIBLE_DEVICES')
     if (operator, dev) not in _loaded:
