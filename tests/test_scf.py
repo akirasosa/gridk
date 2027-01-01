@@ -72,6 +72,7 @@ def test_scf_goes_on_if_the_last_fine_step_is_not_converged(monkeypatch):
     mf.run(conv_tol=1e-12, conv_tol_grad=1e-7)
     assert mf.converged and steps.count(1) > 2
     assert np.linalg.norm(mf.get_grad(mf.mo_coeff, mf.mo_occ)) < 1e-6
+    assert mf.with_df._engine(0).single < 1e-6  # hardly anything in single precision
 
 
 def test_an_unfinished_scf_returns_an_energy_of_the_fine_grids():
