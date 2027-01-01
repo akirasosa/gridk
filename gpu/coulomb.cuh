@@ -122,7 +122,7 @@ template <int L, int A, class T> struct Potential {
 };
 
 struct JContext {
-  int nc, naux, nc2[NCLS]; JPair *pair[NCLS]; JPrim *prim[NCLS]; int np[NCLS], nprim[NCLS]; std::vector<double> amp[NCLS];
+  int nc, naux, nc2[NCLS]; JPair *pair[NCLS]; JPrim *prim[NCLS]; int np[NCLS], nprim[NCLS]; std::vector<double> amp[NCLS]; std::vector<char> large[NCLS];
   JAux *aux[JAUX + 1]; int na[JAUX + 1]; std::vector<double> w[JAUX + 1]; std::vector<int> loc[JAUX + 1];
 };
 template <int LA, int LB, class T> void attract(const JContext &c, int k, const int *list, int n, double *H, double *const *d, double *const *cp, double *V) {
@@ -135,10 +135,10 @@ template <int LA, int LB, class T> void attract(const JContext &c, int k, const 
   one(std::integral_constant<int, 0>()); one(std::integral_constant<int, 1>()); one(std::integral_constant<int, 2>());
   one(std::integral_constant<int, 3>()); one(std::integral_constant<int, 4>());
 }
-// Primitives with a bound of at least split, then those of at least thr.
-int *sorted(const double *bound, double scale, int n, double thr, double split, int &nd, int &ns) {
+// Primitives with a bound of at least split or too large for float, then those of at least thr.
+int *sorted(const double *bound, const char *large, double scale, int n, double thr, double split, int &nd, int &ns) {
   std::vector<int> v, f;
-  for (int i = 0; i < n; i++) { const double b = bound[i] * scale; if (b >= thr) (b >= split ? v : f).push_back(i); }
+  for (int i = 0; i < n; i++) { const double b = bound[i] * scale; if (b >= thr) (b >= split || large[i] ? v : f).push_back(i); }
   nd = int(v.size()); ns = int(f.size()); v.insert(v.end(), f.begin(), f.end());
   return up(v.data(), v.size());
 }
@@ -149,10 +149,10 @@ template <int LA, int LB> void j_class(const JContext &c, int k, const double *D
   if (D) {
     double *bound = take<double>(n); std::vector<double> b(n);
     each(Spread<LA, LB>{c.pair[k], c.prim[k], D, c.nc, H, bound}, n); down(b.data(), bound, n); drop(bound);
-    list = sorted(b.data(), 1., n, thr, split, nd, ns);
+    list = sorted(b.data(), c.large[k].data(), 1., n, thr, split, nd, ns);
     attract<LA, LB, double>(c, k, list, nd, H, d, nullptr, nullptr); attract<LA, LB, float>(c, k, list + nd, ns, H, d, nullptr, nullptr);
   } else {
-    clear(H, size_t(n) * nherm(LA + LB)); list = sorted(c.amp[k].data(), cmax, n, thr, split, nd, ns);
+    clear(H, size_t(n) * nherm(LA + LB)); list = sorted(c.amp[k].data(), c.large[k].data(), cmax, n, thr, split, nd, ns);
     attract<LA, LB, double>(c, k, list, nd, nullptr, nullptr, cp, H); attract<LA, LB, float>(c, k, list + nd, ns, nullptr, nullptr, cp, H);
     each(Gather<LA, LB>{c.pair[k], c.prim[k], H, J, c.nc}, c.np[k]);
   }
@@ -194,6 +194,14 @@ void *gpu_j_create(int nc, int nsh, const int *l, const int *loc, const int *ptr
       c->w[k].push_back(2 * std::pow(M_PI, 2.5) / aex[x] * aco[x] / std::pow(-2 * aex[x], k));
     }
     c->na[k] = int(a.size()); c->aux[k] = up(a.data(), a.size());
+  }
+  double qmax[JAUX + 1] = {0};
+  for (int i = 0; i < nax; i++) for (int x = aptr[i]; x < aptr[i + 1] && al[i] <= JAUX; x++) qmax[al[i]] = std::max(qmax[al[i]], aex[x]);
+  // The Boys functions carry a factor (2 p q / (p + q))^L, which can leave the range of float.
+  for (int la = 0, k = 0; la <= LMAX; la++) for (int lb = 0; lb <= la; lb++, k++) for (const JPrim &u : prim[k]) {
+    double m = 0;
+    for (int A = 0; A <= JAUX; A++) m = std::max(m, (la + lb + A) * std::log10(2 * u.p * qmax[A] / (u.p + qmax[A]) + 1));
+    c->large[k].push_back(m > 30);
   }
   for (int i = 0; i < nax; i++) { c->naux = std::max(c->naux, aloc[i] + ncart(al[i])); if (al[i] > JAUX) { fprintf(stderr, "fitting function of degree %d\n", al[i]); failed = true; } }
   return c;
