@@ -76,7 +76,7 @@ GPU4PySCF is version 1.9.4. With density fitting it moves the integrals that do 
 fit on the GPU to the memory of the host, here 64 GB; at 144 atoms it was killed,
 probably for lack of that. The energies of the three methods differ by less than
 1 mHartree for the first two molecules. Both cards are slow in double precision,
-which GPU4PySCF uses throughout, so it should compare better on others.
+of which GPU4PySCF uses more, so it should compare better on others.
 
 The tensors of gridk took 1.7, 4.3, 11 and 17 GiB on the L4. Trp-cage needed 20
 cycles there and 15 on the T4, where its tensors took 10 GiB.
