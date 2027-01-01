@@ -25,6 +25,7 @@
 #include "../src/pairs.h"
 #undef LMAX
 #define LMAX 3
+#define JAUX 4  // highest degree of a fitting function
 #include "../src/boys_tables.h"
 
 namespace {
@@ -314,7 +315,7 @@ void *gpu_create(void *pairs, int nsh, const int *l, const int *loc, int nc) {
   auto d = convert<double>(S); auto f = convert<float>(S);
   c->pd = up(d.data(), d.size()); c->pf = up(f.data(), f.size()); c->oloc = up(loc, nsh); c->nf = up(nf.data(), nsh);
   for (int k = 0; k <= LMAX; k++) { c->n[k] = int(ls[k].size()); c->loc[k] = up(lo[k].data(), lo[k].size()); c->sh[k] = up(ls[k].data(), ls[k].size()); }
-  constexpr int NL = 2 * LMAX + 2; std::vector<double> bd(NL * NT * 8); std::vector<float> bf(NL * NT * 5);
+  constexpr int NL = 2 * LMAX + JAUX + 1; std::vector<double> bd(NL * NT * 8); std::vector<float> bf(NL * NT * 5);
   for (int L = 0; L < NL; L++) for (int i = 0; i < NT; i++) { memcpy(&bd[(L * NT + i) * 8], boysrow[L][i], 64); shorten(boysrow[L][i], &bf[(L * NT + i) * 5]); }
 #ifdef __CUDACC__
   tables<<<1, 1>>>(up(bf.data(), bf.size()), up(bd.data(), bd.size()), up(expgrid, NT)); finish();
@@ -331,9 +332,9 @@ void gpu_destroy(void *h) {
 }
 // As gridk_apply and gridk_grad_k, with arrays in host memory. Pairs whose bound is at least `split` run in double
 // precision and the rest in single. classes: bit la(la+1)/2+lb. seconds, prims: [double, single][class].
-// fsh is null for G alone.
+// fsh is null for G alone. on_device: F and G are in device memory.
 void gpu_run(void *h, int nblk, const double *R, const double *W, const double *F, double *G, double *gR, double *fsh,
-             const double *wmax, double thr, double split, int classes, double *seconds, long long *prims) {
+             const double *wmax, double thr, double split, int classes, double *seconds, long long *prims, int on_device) {
   const Context &c = *static_cast<Context *>(h); const bool gr = fsh; const size_t n = size_t(nblk) * c.nc * BLK, nf = size_t(nblk) * 3 * c.nsh;
   std::vector<float> wm(nblk), wt(nblk), box(6 * size_t(nblk));
   for (int b = 0; b < nblk; b++) {
@@ -342,7 +343,7 @@ void gpu_run(void *h, int nblk, const double *R, const double *W, const double *
     wt[b] = float(m);
     for (int d = 0; d < 3; d++) { const double *x = R + (size_t(b) * 3 + d) * BLK; box[6 * b + d] = float(*std::min_element(x, x + BLK)); box[6 * b + 3 + d] = float(*std::max_element(x, x + BLK)); }
   }
-  double *dR = up(R, size_t(nblk) * 3 * BLK), *dF = up(F, n), *dG = take<double>(n), *dgR = nullptr, *dfS = nullptr; float *dFf = take<float>(n);
+  double *dR = up(R, size_t(nblk) * 3 * BLK), *dF = on_device ? const_cast<double *>(F) : up(F, n), *dG = on_device ? G : take<double>(n), *dgR = nullptr, *dfS = nullptr; float *dFf = take<float>(n);
   float *dwm = up(wm.data(), nblk), *dwt = up(wt.data(), nblk), *dbox = up(box.data(), box.size()), *dfm = take<float>(size_t(nblk) * c.nsh);
   long long zero = 0, *count = up(&zero, 1);
   clear(dG, n);
@@ -370,7 +371,7 @@ void gpu_run(void *h, int nblk, const double *R, const double *W, const double *
   };
   each(dF, c.task_d, c.pd, launch_d, std::max(thr, split), 1e300, 0);
   each(dFf, c.task_f, c.pf, launch_f, thr, std::max(thr, split), 1);
-  down(G, dG, n);
+  if (!on_device) { down(G, dG, n); drop(dF); drop(dG); }
   if (gr) {
     down(gR, dgR, size_t(nblk) * 3 * BLK); std::vector<double> o(nf);
 #ifdef __CUDACC__
@@ -383,6 +384,7 @@ void gpu_run(void *h, int nblk, const double *R, const double *W, const double *
     std::fill(fsh, fsh + 3 * size_t(c.nsh), 0.);
     for (size_t i = 0; i < nf; i++) fsh[i % (3 * size_t(c.nsh))] += o[i];
   }
-  for (void *p : {(void *)dR, (void *)dF, (void *)dG, (void *)dgR, (void *)dfS, (void *)dFf, (void *)dwm, (void *)dwt, (void *)dbox, (void *)dfm, (void *)count}) drop(p);
+  for (void *p : {(void *)dR, (void *)dgR, (void *)dfS, (void *)dFf, (void *)dwm, (void *)dwt, (void *)dbox, (void *)dfm, (void *)count}) drop(p);
 }
 }
+#include "coulomb.cuh"

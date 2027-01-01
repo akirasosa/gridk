@@ -15,7 +15,7 @@ class Library:
         self.so = so = ct.CDLL(path)
         so.gpu_create.restype, so.gpu_create.argtypes = _p, [_p, _i, _p, _p, _i]
         so.gpu_destroy.restype, so.gpu_destroy.argtypes = None, [_p]
-        so.gpu_run.restype, so.gpu_run.argtypes = None, [_p, _i]+[_p]*7+[_d, _d, _i, _p, _p]
+        so.gpu_run.restype, so.gpu_run.argtypes = None, [_p, _i]+[_p]*7+[_d, _d, _i, _p, _p, _i]
         self.made, self.split, self.classes = {}, 0., 2**len(NAMES)-1
         self.clear()
 
@@ -28,8 +28,8 @@ class Library:
             self.made[eng._h] = self.so.gpu_create(eng._h, len(s[0]), _ptr(s[0]), _ptr(s[1]), eng.c2s.shape[0])
         return self.made[eng._h]
 
-    def run(self, h, nblk, R, W, F, G, gR, fsh, wmax, thr):
-        self.so.gpu_run(h, nblk, R, W, F, G, gR, fsh, wmax, thr, self.split, self.classes, _ptr(self.seconds), _ptr(self.prims))
+    def run(self, h, nblk, R, W, F, G, gR, fsh, wmax, thr, on_device=0):
+        self.so.gpu_run(h, nblk, R, W, F, G, gR, fsh, wmax, thr, self.split, self.classes, _ptr(self.seconds), _ptr(self.prims), on_device)
         if self.so.gpu_failed():
             raise RuntimeError('the GPU library failed')
 
