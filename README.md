@@ -90,6 +90,8 @@ cycles there and 15 on the T4, where its tensors took 10 GiB.
 - Memory grows with the square of the basis size. Tables of basis functions are
   kept while there is room and computed again otherwise. `gpu_memory=12` makes
   the tables stop at 12 GiB. The matrices themselves can need more.
+- `grid_response = True` needs the CPU for all of the forces if the weights of the
+  grid are not those of Becke or of Laqua, Kussmann and Ochsenfeld.
 - It runs on the first GPU. `CUDA_VISIBLE_DEVICES` chooses another.
 - `level`, `auxbasis` and `tol` are the same as below. With `conv_tol` below 1e-6
   the last steps use more double precision and take longer.
@@ -125,7 +127,7 @@ weights and that of the overlap fit. Call `mf.nuc_grad_method()`; the classes in
 Without `grid_response = True`, the exchange-correlation part leaves out the
 motion of its own grid, as in PySCF. Set it for geometry optimizations: at grid
 level 1 what is left out can exceed geomeTRIC's limits for convergence, and an
-optimization then goes on without getting anywhere. It costs little.
+optimization may then not converge.
 Restricted, unrestricted and restricted open-shell objects work, also with
 range separation, and so do PySCF's interfaces to geometry optimizers.
 `bench/opt.py` runs a whole optimization with geomeTRIC.

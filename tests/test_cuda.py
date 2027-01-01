@@ -101,6 +101,17 @@ def test_dispersion():
     assert abs(mf.nuc_grad_method().kernel()-ref.nuc_grad_method().kernel()).max() < 2e-6
 
 
+def test_forces_keep_the_grid_of_the_energy():
+    _, mf = pair('pbe')
+    mf.kernel()
+    g = mf.nuc_grad_method().set(grid_response=True)
+    before = g.kernel()
+    mf.grids.set(level=1).build()
+    assert abs(g.kernel()-before).max() < 1e-9
+    other = g.set(grids=mf.grids).kernel()
+    assert 1e-5 < abs(other-before).max() < .1  # a grid for the gradient alone, as in PySCF
+
+
 def test_methods_for_the_cpu_afterwards():
     """They are those of gridk.cosx, also with a functional that is not that of the name."""
     ref, mf = pair('wb97x')

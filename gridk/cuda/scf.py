@@ -7,6 +7,7 @@ sensitive to rounding run in double precision, and so does everything at the end
 Every density matrix is factor*sum_s c_s c_s^T with the occupied orbitals c_s of each spin; closed shells are one spin
 with the factor 2. With device 'cpu' the same code runs without a GPU, to check values.
 """
+import copy
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -314,7 +315,7 @@ class Device:
             s, t = (torch.as_tensor(mol.intor(i, hermi=1), device=dev) for i in ('int1e_ovlp', 'int1e_kin'))
             [j.result() for j in jobs]
             eng, self.coulomb = eng and eng.result(), coulomb.result()
-        self.grids, self.k_grids = mf.grids if ks else None, df.grids
+        self.grids, self.k_grids = copy.copy(mf.grids) if ks else None, df.grids  # the forces are for these points, also if mf.grids changes
         self.s, self.h = s, t+self.coulomb.attraction()
         if mol.has_ecp():
             self.h += torch.as_tensor(mol.intor('ECPscalar', hermi=1), device=dev)

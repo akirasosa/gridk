@@ -101,7 +101,8 @@ class _GradientsOnGPU:
         mf = self.base
         _check(mf)
         response = getattr(self, 'grid_response', False) and hasattr(mf, 'xc')
-        if mf._solution is None or response and not weights_known(mf.grids) or (mo_coeff is not None and mo_coeff is not mf._solution[0]):
+        if (mf._solution is None or mo_coeff is not None and mo_coeff is not mf._solution[0]
+                or getattr(self, 'grids', None) is not None or response and not weights_known(mf._gpu.grids)):
             return super().grad_elec(mo_energy, mo_coeff, mo_occ, atmlst)
         from .grad import gradient
         de = gradient(mf._gpu, *mf._solution[1:], response, logger.new_logger(self).info)
