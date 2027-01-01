@@ -207,7 +207,8 @@ void check(int e, int line) { if (e && !failed) { fprintf(stderr, "cuda error %d
 void (*reclaim)();
 template <class T> T *take(size_t n) {
   void *p = nullptr; int e = cudaMalloc(&p, n * sizeof(T) + 8);
-  if (e == cudaErrorMemoryAllocation) { cudaGetLastError(); reclaim(); e = cudaMalloc(&p, n * sizeof(T) + 8); }  // the first call clears the error
+  if (e == cudaErrorMemoryAllocation) { reclaim(); e = cudaMalloc(&p, n * sizeof(T) + 8); }
+  cudaGetLastError();  // or the next launch would report a failure from here
   CHECK(e); return (T *)p;
 }
 void drop(void *p) { if (p) cudaFree(p); }
