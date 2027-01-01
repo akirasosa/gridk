@@ -84,9 +84,9 @@ class Exchange:
         make_room(self.dev, self.chunk*20*BLK*self.nc)
         return [torch.empty((self.chunk, self.nc, BLK), dtype=F64, device=self.dev) for _ in range(2)]
 
-    def __call__(self, c, s, split, clock, exact=False, rough=False):
+    def __call__(self, c, s, split, clock, exact=False):
         """K for the density matrix 2 c c^T. s is the overlap if c is orthonormal, otherwise None.
-        exact: no single precision in the products. rough: leave out more, for the first steps of an SCF."""
+        exact: no single precision in the products."""
         T, nblk = F64 if exact else F32, self.eng.nblk
         left, right, n = self.proj @ c, self.c2s[0] @ c, len(c)
         r = right.to(T)
@@ -102,7 +102,7 @@ class Exchange:
                 F[b-b0:b-b0+self.group][:b1-b] = 2*(r @ psi[-1].to(T).T).reshape(self.nc, -1, BLK).transpose(0, 1)
             make_room(self.dev, self.chunk*6*BLK*self.nc)
             clock('K products')
-            self.pairs(b0, b1, F, G, self.wmax[b0:b1], split, thr=self.eng.thr*(100 if rough else 1))
+            self.pairs(b0, b1, F, G, self.wmax[b0:b1], split)
             clock('K integrals')
             for i, f in zip(batches, psi):
                 b = i*self.group
@@ -339,14 +339,14 @@ class Device:
         self.clock('set up XC')
         self.store = 'cpu' if 8*8*n*n*len(self.nocc) > free_memory(dev)/8 else dev  # where DIIS keeps its matrices
 
-    def fock(self, cs, orthonormal, j, k_split, clock, precise, exact, rough):
+    def fock(self, cs, orthonormal, j, k_split, clock, precise, exact):
         """Energy without the repulsion of the nuclei, electrons on the grid, and for each spin the Fock matrix."""
         out, energy, exc, electrons = [], 0., 0., None
         for c in cs:
             f = self.h+j
             hc = self.h @ c+(j @ c)/2
             if self.scale:
-                k = self.exchange(c, self.s if orthonormal else None, k_split, clock, exact, rough)
+                k = self.exchange(c, self.s if orthonormal else None, k_split, clock, exact)
                 f -= k*(self.scale/2)
                 hc -= (k @ c)*(self.scale/4)
             energy += self.factor*float((hc*c).sum())
@@ -382,7 +382,7 @@ class Device:
             del d
             near = g is not None and g < .05
             energy, electrons, fs = self.fock(cs, orthonormal, j, k_split if near or exact else max(k_split, 1.), clock,
-                                              2 if exact else int(g is not None and g < .01), exact, not near)
+                                              2 if exact else int(g is not None and g < .01), exact)
             energy += enuc
             a, b, g = [], [], None
             for f, c in zip(fs, cs):

@@ -27,10 +27,11 @@ class _OnGPU:
 
     def scf(self, dm0=None, **kwargs):
         from .scf import Device
-        from .setup import projection_on
+        from .setup import partition_on, projection_on
         log = logger.new_logger(self)
         self.dump_flags()
-        self.build(self.mol)
+        with partition_on(self.device):  # the grid for K
+            self.build(self.mol)
         self._solution = self._gpu = None  # free the device first
         d = self._gpu = Device(self, self.device, self.gpu_memory)
         if dm0 is None:
