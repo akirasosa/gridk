@@ -1,0 +1,3 @@
+kernels_gpu.inc
+*.so
+__pycache__/
