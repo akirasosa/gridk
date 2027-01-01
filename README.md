@@ -167,8 +167,8 @@ were built from SMILES with RDKit and relaxed with the MMFF force field.
 - Most SCF steps use coarse grids, with the Fock matrix
   F_coarse(D) + F_fine(D0) - F_coarse(D0). The correction is taken once when the
   coarse grids dominate the error, and again later for tight convergence. What is left
-  is of second order in D - D0. The SCF ends with a full step on the fine grids, and
-  goes on there if that step is not converged.
+  is of second order in D - D0. A converged SCF ends with a full step on the fine grids;
+  it goes on there if that step is not converged.
 - For the functional, points are sorted into groups of 512 neighbours. Only the basis
   functions that reach a group take part, in dense matrix products.
 - The forces use the same recipe with [e|0] one degree lower and higher. The
