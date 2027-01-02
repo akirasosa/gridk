@@ -77,6 +77,13 @@ def test_coarse_steps_with_nearly_dependent_functions():
         assert len(steps) < 20 and steps.count(1) <= 3
 
 
+def test_coarse_steps_with_filled_d_shells():
+    """Their density near the nucleus needs more points for each shell of the coarse grid."""
+    mol = gto.M(atom='Zn 0 0 0; S 0 0 2.05', basis='def2-svp', verbose=0)
+    ref, mf = (cosx(mol.HF(), two_grids=two).run(conv_tol=1e-6) for two in (False, True))
+    assert mf.converged and abs(mf.e_tot-ref.e_tot) < 1e-6 and mf.cycles <= ref.cycles+3
+
+
 def test_scf_goes_on_if_the_last_fine_step_is_not_converged(monkeypatch):
     monkeypatch.setattr(pyscf_plugin, '_MODEL_ERROR', 0.)
     mol = gto.M(atom=XYZ, basis='def2-svp', verbose=0)

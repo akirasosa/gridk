@@ -20,8 +20,10 @@ class _Grid(NamedTuple):
 
 _GRIDS = {
     # About 160 points per atom for the coarse steps of an SCF. The errors of K are large, 1 mHartree per atom in organic
-    # molecules and 30 in KBr, but K changes with the density nearly as on fine grids.
-    -1: _Grid((8, 12, 15, 18, 21, 24, 27), ((6, 14, 26, 26, 14),)),
+    # molecules and 9 in KBr, but K changes with the density nearly as on fine grids.
+    # 6 points at the nucleus integrate products of two p functions, but not of two d functions, which need 14. With 6, the
+    # first correction in atoms with filled d shells was so far off that ZnS took 18 steps instead of 11 (def2-TZVP, 1e-6).
+    -1: _Grid((8, 12, 15, 18, 21, 24, 27), ((6, 14, 26, 26, 14),)*3+((14, 14, 26, 26, 14),)),
     # About as many points as PySCF's level 1. Shells closer to the nuclei and more angular points at the valence shell make
     # the error about a quarter of that, in molecules that were not used to choose the numbers.
     1: _Grid((17, 25, 35, 45),
