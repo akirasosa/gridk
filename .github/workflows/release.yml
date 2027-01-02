@@ -1,13 +1,37 @@
+# A push to main whose version is not on PyPI yet is built, tested, published and tagged.
+# After a failure, re-run only the failed jobs: PyPI may have the version already.
 name: release
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   pull_request:
     paths: [.github/workflows/release.yml, setup.py, pyproject.toml, MANIFEST.in]
 permissions:
   contents: read
+concurrency:  # two pushes must not publish the same version
+  group: release-${{ github.ref }}
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          status=$(curl -s --retry 5 -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/gridk/$version/json")
+          case $status in
+            200) new=false ;;
+            404) new=true ;;
+            *) echo "PyPI answered $status"; exit 1 ;;
+          esac
+          echo "$version, new: $new"
+          printf 'version=%s\nnew=%s\n' "$version" "$new" >> "$GITHUB_OUTPUT"
   wheel:
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.new == 'true'
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
@@ -26,20 +50,20 @@ jobs:
           name: dist-${{ matrix.os }}
           path: wheelhouse/*.whl
   sdist:
+    needs: version
+    if: github.event_name == 'pull_request' || needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - run: pipx run build --sdist
       - run: pipx run twine check --strict dist/*
-      - if: github.ref_type == 'tag'
-        run: test -f "dist/gridk-${GITHUB_REF_NAME#v}.tar.gz"  # the tag matches the version
       - uses: actions/upload-artifact@v7
         with:
           name: dist-sdist
           path: dist/*
   publish:
-    if: github.event_name == 'push'
-    needs: [wheel, sdist]
+    if: github.event_name == 'push' && needs.version.outputs.new == 'true'
+    needs: [version, wheel, sdist]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -51,3 +75,13 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+  tag:
+    needs: [version, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/v$VERSION" -f "sha=$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
