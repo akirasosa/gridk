@@ -4,6 +4,7 @@ Products over grid points run in single precision. The action of K on the occupi
 and the orbital gradient see, is summed on its own with smaller errors. Products that nearly dependent functions make
 sensitive to rounding run in double precision, and so does everything at the end if the tolerance is below 1e-6 Hartree.
 An iteration adds only the changes of J and of the functional's matrix, and close to convergence that of K.
+Most iterations take K from a coarse grid, corrected with the one asked for as in pyscf_plugin.py.
 
 Every density matrix is factor*sum_s c_s c_s^T with the occupied orbitals c_s of each spin; closed shells are one spin
 with the factor 2. With device 'cpu' the same code runs without a GPU, to check values.
@@ -20,8 +21,9 @@ from pyscf.df.addons import make_auxmol
 from pyscf.scf import uhf
 from scipy.sparse import csr_matrix
 
-from ..engine import _blocks, _cart_shells, BLK
-from ..pyscf_plugin import exact_exchange
+from ..engine import _blocks, _cart_shells, BLK, SMALLEST, Engine
+from ..grids import exchange_grids
+from ..pyscf_plugin import Steps, exact_exchange
 from .basis import F32, F64, Basis, Tables, free_memory, make_room
 from .functional import Functional
 from .library import Charges, ExchangePairs, load
@@ -71,7 +73,7 @@ def relative_size(change, whole):
 class Exchange:
     """K on a grid, as gridk.Engine.get_k, from occupied orbitals."""
 
-    def __init__(self, eng, basis, lib, s, spare, group=8):
+    def __init__(self, eng, basis, lib, s, spare, group=8, root=False):
         self.eng, self.dev, self.group = eng, basis.dev, group
         self.pairs = ExchangePairs(lib, eng)
         self.nc, self.c2s = self.pairs.nc, sparse(eng.c2s, self.dev)
@@ -86,9 +88,21 @@ class Exchange:
             x = x[0]
             self.wmax[b:b+group] = (x.abs().amax(1)*w[i].abs()).reshape(-1, BLK).amax(1).cpu().numpy() if len(ix) else 0
             sg[ix[:, None], ix] += x.T @ (x*w[i][:, None])
-        self.chol = torch.linalg.cholesky(sg).cpu()  # for the forces
-        self.proj = (torch.cholesky_solve(s, self.chol.to(self.dev))+torch.eye(len(s), dtype=F64, device=self.dev))/2
+        if root:  # as with fit_overlap='root' of Engine
+            low = torch.linalg.cholesky(s)
+            half = torch.linalg.solve_triangular(low, sg, upper=False)
+            e, v = torch.linalg.eigh(torch.linalg.solve_triangular(low, half.T, upper=False))
+            v = torch.linalg.solve_triangular(low.T, v, upper=True)
+            self.proj = (v/e.clamp(min=SMALLEST).sqrt()) @ (v.T @ s)
+        else:
+            self.chol = torch.linalg.cholesky(sg).cpu()  # for the forces
+            self.proj = (torch.cholesky_solve(s, self.chol.to(self.dev))+torch.eye(len(s), dtype=F64, device=self.dev))/2
         self.last = {}  # for each spin: stage, orbitals and K of the last call
+
+    def drop(self):
+        """Free what only the SCF needs."""
+        self.last = {}
+        self.tables.drop()
 
     def buffers(self):
         make_room(self.dev, self.chunk*20*BLK*self.nc)
@@ -152,6 +166,34 @@ class Exchange:
         return (k+k.T)/2, (self.proj.T @ a1+self.c2s[1] @ a2)/2 if action else None
 
 
+class TwoGrids:
+    """K_coarse[D]+K[D0]-K_coarse[D0] for each spin, with the density matrix D0 of the last iteration on the fine grid."""
+
+    def __init__(self, fine, coarse):
+        self.fine, self.coarse = fine, coarse
+        self.correction = {}  # for each spin: the difference at D0, and the orbitals of D0
+
+    def __call__(self, c, s, split, clock, stage, spin, fine):
+        """K, what to add to Tr(K c c^T) for an energy whose derivative is K, and the change of the correction."""
+        k = self.coarse(c, s, split, clock, stage, spin)
+        if not fine:
+            if spin not in self.correction:
+                return k, 0., None
+            x, c0 = self.correction[spin]
+            return k+x, float(((x @ c)*c).sum()-((x @ c0)*c0).sum()), None
+        new = self.fine(c, s, split, clock, stage, spin)
+        x = new-k
+        change = x-self.correction[spin][0] if spin in self.correction else x
+        self.correction[spin] = x, c
+        return new, 0., change
+
+    def drop(self):
+        """Free what only the SCF needs."""
+        self.correction = {}
+        self.fine.drop()
+        self.coarse.drop()
+
+
 class Integration:
     """Energy and matrices of the functional on its grid."""
 
@@ -167,6 +209,11 @@ class Integration:
         self.index = np.concatenate([g for b in groups for g in b])  # the points of grids in the order of the batches
         self.w = torch.as_tensor(grids.weights[self.index], device=self.dev)
         self.last = None  # precise, wv and the matrices of the last call
+
+    def drop(self):
+        """Free what only the SCF needs."""
+        self.last = None
+        self.tables.drop()
 
     def __call__(self, cs, factor, clock, precise=0):
         """precise: 0, all products in single precision; 1, those for the density in double; 2, all,
@@ -306,9 +353,17 @@ class DIIS:
     def __init__(self, store, space=8):
         self.store, self.space, self.hist = store, space, []
 
-    def __call__(self, fs, residuals, overlaps):
-        """fs: a matrix for each spin; residuals, overlaps: a and b for each spin."""
-        self.hist = (self.hist+[([f.to(self.store) for f in fs], residuals, overlaps)])[-self.space:]
+    def shift(self, changes, x, s):
+        """Add a matrix for each spin to the Fock matrices of earlier iterations, as if they had been built with it."""
+        for fs, residuals, _, cs in self.hist:
+            for i, (d, c) in enumerate(zip(changes, cs)):
+                fs[i] = fs[i]+d.to(fs[i].device)
+                dc = d @ c
+                residuals[i] = residuals[i]+x.T @ (dc-(s @ c) @ (c.T @ dc))
+
+    def __call__(self, fs, residuals, overlaps, cs):
+        """fs: a matrix for each spin; residuals, overlaps: a and b for each spin; cs: the orbitals of fs."""
+        self.hist = (self.hist+[([f.to(self.store) for f in fs], residuals, overlaps, cs)])[-self.space:]
         m, h = len(self.hist), self.hist
         if m == 1:
             return fs
@@ -317,7 +372,7 @@ class DIIS:
         for p in range(m):
             for q in range(p+1):
                 b[p, q] = b[q, p] = 2*sum(float(((ap.T @ aq)*(bp.T @ bq)).sum()-((ap.T @ bq)*(aq.T @ bp).T).sum())
-                                          for ap, bp, aq, bq in zip(*h[p][1:], *h[q][1:]))
+                                          for ap, bp, aq, bq in zip(*h[p][1:3], *h[q][1:3]))
         w = np.linalg.lstsq(b, np.append(np.zeros(m), 1.), rcond=1e-15)[0][:m]
         out = []
         for i, f in enumerate(fs):
@@ -348,10 +403,11 @@ class Device:
         with pyscf_lib.temporary_env(df, fit_ovlp=False, _engines={}), partition_on(dev), ThreadPoolExecutor(3) as pool:
             jobs = [pool.submit(mf.grids.build)] if ks and mf.grids.coords is None else []
             eng = pool.submit(df._get_engine, op) if self.scale else None
+            coarse = pool.submit(self.coarse_engine, mol, op, df.tol) if self.scale and mf.two_grids else None
             coulomb = pool.submit(lambda: Coulomb(mol, make_auxmol(mol, df.auxbasis), lib, dev))
             s, t = (torch.as_tensor(mol.intor(i, hermi=1), device=dev) for i in ('int1e_ovlp', 'int1e_kin'))
             [j.result() for j in jobs]
-            eng, self.coulomb = eng and eng.result(), coulomb.result()
+            eng, coarse, self.coulomb = eng and eng.result(), coarse and coarse.result(), coulomb.result()
         self.grids, self.k_grids = copy.copy(mf.grids) if ks else None, df.grids  # the forces are for these points, also if mf.grids changes
         self.s, self.h = s, t+self.coulomb.attraction()
         if mol.has_ecp():
@@ -361,25 +417,47 @@ class Device:
         self.clock('eigen')
         n = mol.nao
         # the matrices of an iteration, the work space of eigh, and the integrals of J
-        spare = (16+2*len(self.nocc))*8*n*n+2*self.coulomb.fit.bytes+2**29
+        spare = (16+(5 if coarse else 2)*len(self.nocc))*8*n*n+2*self.coulomb.fit.bytes+2**29
         if memory is not None and dev == 'cuda':
             spare += max(0, torch.cuda.mem_get_info()[1]-int(memory*2**30))
         self.basis = Basis(mol, dev)
         functional = Functional(mf._numint, mf.xc, unrestricted) if ks else None
-        self.exchange = Exchange(eng, self.basis, lib, s, spare) if self.scale else None
+        # The first take the memory for their tables, so what runs in few iterations comes last.
+        k_coarse = Exchange(coarse, self.basis, lib, s, spare, root=True) if coarse else None
+        self.exchange = Exchange(eng, self.basis, lib, s, spare) if self.scale and not coarse else None
         self.clock('set up K')
         self.integration = Integration(mf.grids, self.basis, functional, spare) if ks and functional.components else None
         self.clock('set up XC')
+        if coarse:
+            if self.integration:
+                for i in range(len(self.integration.tables)):
+                    self.integration.tables[i]
+            self.exchange = Exchange(eng, self.basis, lib, s, spare)
+            self.clock('set up K')
+        self.two = TwoGrids(self.exchange, k_coarse) if coarse else None
         self.store = 'cpu' if 8*8*n*n*len(self.nocc) > free_memory(dev)/8 else dev  # where DIIS keeps its matrices
 
-    def fock(self, cs, orthonormal, j, k_split, clock, precise, stage):
-        """Energy without the repulsion of the nuclei, electrons on the grid, and for each spin the Fock matrix."""
-        out, energy, exc, electrons = [], 0., 0., None
+    @staticmethod
+    def coarse_engine(mol, op, tol):
+        g = exchange_grids(mol, -1)
+        return Engine(mol, g.coords, g.weights, *op, thr=tol, fit_overlap=False, atoms=g.atm_idx)
+
+    def fock(self, cs, orthonormal, j, k_split, clock, precise, stage, fine=True):
+        """Energy without the repulsion of the nuclei, electrons on the grid, and for each spin the Fock matrix. Then what
+        a new correction of the coarse grid for K adds to the Fock matrices of earlier iterations, or an empty list."""
+        out, energy, exc, electrons, changes = [], 0., 0., None, []
         for i, c in enumerate(cs):
             f = self.h+j
             hc = self.h @ c+(j @ c)/2
             if self.scale:
-                k = self.exchange(c, self.s if orthonormal else None, k_split, clock, stage, i)
+                overlap = self.s if orthonormal else None
+                if self.two:
+                    k, e, change = self.two(c, overlap, k_split, clock, stage, i, fine)
+                    energy -= e*self.factor*self.scale/4
+                    if change is not None:
+                        changes.append(change*(-self.scale/2))
+                else:
+                    k = self.exchange(c, overlap, k_split, clock, stage, i)
                 f -= k*(self.scale/2)
                 hc -= (k @ c)*(self.scale/4)
             energy += self.factor*float((hc*c).sum())
@@ -388,7 +466,7 @@ class Device:
             exc, electrons, v = self.integration(cs, self.factor, clock, precise)
             for f, x in zip(out, v):
                 f += x
-        return energy+exc, electrons, out
+        return energy+exc, electrons, out, changes
 
     def scf(self, dm0, conv=1e-9, conv_grad=None, cycles=50, log=print):
         """Energy, whether it converged, occupied orbitals and the Fock matrices of these. The steps and the test are PySCF's."""
@@ -408,9 +486,10 @@ class Device:
             cs.append((u*e.clamp(min=0).sqrt())[:, e > 1e-9])
         enuc, diis = self.mol.energy_nuc(), DIIS(self.store)
         j, last_d, last, ready, g, start = 0, 0, None, False, None, time.time()
-        exact = False
+        exact, steps = False, Steps(self.mol.natm)
         for it in range(1, cycles+2):
             if conv < 1e-6 and g is not None and g < 1e-3 or exact:  # a tolerance below the errors of single precision, and of adding up changes of J
+                steps.fine_next = steps.fine_next or not exact  # the correction has errors of single precision too
                 exact, j, last_d = True, 0, 0
             d = self.factor*sum(c @ c.T for c in cs)
             change = d-last_d
@@ -418,8 +497,13 @@ class Device:
             last_d = d
             del d, change
             near = g is not None and g < .05
-            energy, electrons, fs = self.fock(cs, orthonormal, j, k_split if near or exact else max(k_split, 1.), clock,
-                                              2 if exact else int(g is not None and g < .01), 2 if exact else int(near))
+            steps.fine_next = steps.fine_next or it > cycles
+            fine = steps.begin()
+            energy, electrons, fs, changes = self.fock(
+                cs, orthonormal, j, k_split if near or exact or fine and self.two else max(k_split, 1.), clock,
+                2 if exact else int(g is not None and g < .01), 2 if exact else int(near), fine)
+            if changes:
+                diis.shift(changes, x, s)
             energy += enuc
             a, b, g = [], [], None
             for f, c in zip(fs, cs):
@@ -430,20 +514,21 @@ class Device:
             log(f'cycle {it} E = {energy:.10f}'+('' if g is None else f'  |g| = {g:.2e}')
                 + ('' if electrons is None else f'  electrons {electrons:.5f}')+f'  {time.time()-start:.1f} s')
             if ready or it > cycles:
-                ready = ready and (abs(energy-last) < 10*conv or g < 3*conv_grad)
-                break
+                de = abs(energy-last)
+                # with two grids, the energy before is from the coarse one, and its change a weak test
+                ready = ready and (de < 10*conv and g < conv_grad if self.two else de < 10*conv or g < 3*conv_grad)
+                if ready or it > cycles:
+                    break
             ready = last is not None and g is not None and abs(energy-last) < conv and g < conv_grad
+            if g is not None:
+                steps.plan(g, conv_grad, ready)
             last = energy
-            new = fs if ready else diis(fs, a, b)
+            new = fs if ready else diis(fs, a, b, cs)
             clock('DIIS')
             cs, orthonormal = [self.orbitals.lowest(f, n) for f, n in zip(new, self.nocc)], True
             clock('eigen')
-        for part in (self.exchange, self.integration):  # the forces need other tables, and another molecule the memory
+        for part in (self.two or self.exchange, self.integration):  # the forces need other tables, and another molecule the memory
             if part:
-                part.tables.drop()
-        if self.exchange:
-            self.exchange.last = {}
-        if self.integration:
-            self.integration.last = None
+                part.drop()
         return energy, ready, cs, fs
 

@@ -35,6 +35,8 @@ _CHUNK = 128  # blocks held in memory at once
 # the elements of K, 1e-8 for ibuprofen with def2-TZVPD and the default threshold. The exchange energy of a chain of
 # 42 atoms changed by 5e-8 Hartree, five times as much as by the threshold.
 SINGLE = 1e7
+# The smallest norm of an orthonormal combination of basis functions on a coarse grid that its fit makes up for.
+SMALLEST = .01
 
 
 _threads = int(os.environ.get('GRIDK_NUM_THREADS', 0))
@@ -139,7 +141,7 @@ class Engine:
             self.R[i, :, :k], self.R[i, :, k:], self.w[i, :k] = coords[ix].T, coords[ix[:1]].T, weights[ix]
             self.owner[i, :k] = atoms[ix]
         self._s = None  # numerical overlap, once computed
-        self.proj = self._overlap_fit() if fit_overlap and proj is None else proj
+        self.proj = self._overlap_fit(fit_overlap == 'root') if fit_overlap and proj is None else proj
 
     def __reduce__(self):  # a copy would free the same C++ object twice
         raise TypeError(f'{type(self).__name__} cannot be copied or pickled')
@@ -172,10 +174,15 @@ class Engine:
             self._s = sum(ex.map(part, range(nth)))
         return self._s
 
-    def _overlap_fit(self):
+    def _overlap_fit(self, root):
         """P = (1 + S_grid^-1 S)/2. Used on both sides, it equals the overlap fit of Izsak and
-        Neese (2011) to first order."""
-        p = scipy.linalg.solve(self._grid_overlap(), self.mol.intor_symmetric('int1e_ovlp'), assume_a='sym')
+        Neese (2011) to first order. With root, P = (S_grid^-1 S)^(1/2), for grids so coarse that nearly dependent
+        functions would become much too large otherwise. The forces do not know this one."""
+        s = self.mol.intor_symmetric('int1e_ovlp')
+        if root:
+            e, v = scipy.linalg.eigh(self._grid_overlap(), s)  # v^T s v = 1
+            return (v/np.sqrt(e.clip(SMALLEST)) @ v.T) @ s
+        p = scipy.linalg.solve(self._grid_overlap(), s, assume_a='sym')
         return (p+np.eye(len(p)))*.5
 
     def _factor(self, dm):

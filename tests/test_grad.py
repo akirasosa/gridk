@@ -116,7 +116,7 @@ def test_total_energy(functional, kind):
         mf = getattr(mol, kind+('HF' if functional == 'HF' else 'KS'))()
         if functional != 'HF':
             mf.xc, mf.grids.level = functional, 0
-        mf = cosx(mf, level=0)
+        mf = cosx(mf, level=int(functional == 'HF'))  # a grid of gridk's own, and one of PySCF
         mf.with_df.grids_thrd = 0
         return mf.run(conv_tol=1e-12, conv_tol_grad=1e-7)
     mf = make()
