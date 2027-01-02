@@ -15,9 +15,9 @@ to PySCF.
 
 | Molecule | Atoms | Basis functions | Energy | Forces |
 |---|---|---|---|---|
-| Ibuprofen | 33 | 723 | 37 s | 8 s |
-| Imatinib | 68 | 1651 | 3.3 min | 41 s |
-| Rapamycin | 144 | 3155 | 19 min | 3.7 min |
+| Ibuprofen | 33 | 723 | 26 s | 8 s |
+| Imatinib | 68 | 1651 | 2.4 min | 41 s |
+| Rapamycin | 144 | 3155 | 18 min | 3.7 min |
 
 For the energy of ibuprofen, PySCF alone takes 2.5 minutes with density fitting and 11 minutes
 with its own seminumerical exchange. An Apple M1 laptop took 1.7
@@ -98,7 +98,7 @@ For imatinib and rapamycin the two versions are equally fast.
 - `conv_tol = 1e-6` suits a GPU. Below that, and PySCF's default is 1e-9, the last
   steps run in double precision: with 1e-8 the energy of imatinib took 332 s on
   the T4 instead of 57 s.
-- `level`, `auxbasis` and `tol` are the same as below.
+- `level`, `auxbasis`, `tol` and `two_grids` are the same as below.
 - Dispersion corrections and effective core potentials work as in PySCF. Solvents,
   point charges, smearing, level shifts and other changes of the SCF are refused,
   before and after `cosx`. Callbacks are not called.
@@ -140,14 +140,14 @@ range separation, and so do PySCF's interfaces to geometry optimizers.
 
 `cosx(mf, level=1, auxbasis=None, tol=1e-9, two_grids=True)`
 
-- `level`: PySCF's grid level for K, 0 (coarse) to 4. Level 0 takes about half
-  the time of level 1.
+- `level`: grid level for K, 0 (coarse) to 4. Level 1 is a grid of gridk for H, B to F, Si to
+  Cl, Se and Br, and PySCF's for other elements. The other levels are PySCF's.
 - `auxbasis`: fitting basis for J. The default is PySCF's choice.
 - `tol`: contributions to K below this size are skipped. Large molecules with
   diffuse functions need the default. At 1e-7 the noise in the orbital gradient
   can stop the SCF from converging.
-- `two_grids`: take most SCF steps on PySCF's level 0 grids, both for K and for the
-  functional. The result belongs to the grids asked for, see
+- `two_grids`: take most SCF steps on coarse grids: one of about 160 points per atom for K,
+  and PySCF's level 0 for the functional (only K on a GPU). The result belongs to the grids asked for, see
   [How it works](#how-it-works). If `mf` has its own convergence test, as with
   smearing, all steps use the fine grids.
 
@@ -166,9 +166,10 @@ with the same fitting basis, energies agree with PySCF's `sgx_fit(mf, pjs=True)`
 at tight screening to 1e-8 Hartree for HF, B3LYP, ωB97X, ωB97M-V, CAM-B3LYP,
 HSE06 and LC-ωPBE.
 
-The grid itself adds an error. At the default level it was 9e-5 Hartree in the
-exchange energy of paracetamol and 1e-5 for ibuprofen, compared with analytic
-integrals for the same density.
+The grid itself adds an error. Against analytic integrals for the same density, the
+exchange energy of ωB97X/def2-TZVPD was wrong by 1.1 µHartree per atom (root mean square) in
+ten molecules with H, C, N, O, F, S, Cl and Br that were not used to choose the grid. PySCF's
+level 1 has as many points and an error of 4.3 µHartree, its level 2 twice as many and 0.35.
 
 ## Speed
 
@@ -189,10 +190,8 @@ vary by about 10% between runs.
 The matrix of the ωB97X functional takes 1.2 s for ibuprofen and 3.3 s for imatinib at
 PySCF's grid level 1. PySCF takes 4 s and 17 s.
 
-Coarse grids in the first steps save most where the fine ones are costly and the limit is
-tight: with PySCF's defaults for the functional, ibuprofen takes 64 s instead of 88 s.
-With the settings of the first table they save 6% for ibuprofen and nothing for imatinib,
-because K on level 0 still takes half the time of level 1 and there are a few more steps.
+Most steps of the SCF use coarse grids. gridk 0.4.1, with more points in them, took 35 s for the
+energy of ibuprofen and 3.5 minutes for imatinib on the machine of the first table.
 
 To repeat the measurements after installing gridk, run from the source folder:
 
@@ -231,8 +230,8 @@ The measurements on a GPU are `python bench/gpu.py imatinib --forces` and
 - Most SCF steps use coarse grids, with the Fock matrix
   F_coarse(D) + F_fine(D0) - F_coarse(D0). The correction is taken once when the
   coarse grids dominate the error, and again later for tight convergence. What is left
-  is of second order in D - D0. A converged SCF ends with a full step on the fine grids;
-  it goes on there if that step is not converged.
+  is of second order in D - D0. The last step is on the fine grids. If it is not
+  converged, the SCF goes on with a new correction.
 - For the functional and its forces, points are sorted into groups of 512
   neighbours. Only the basis functions that reach a group take part, in dense
   matrix products. Nonlocal correlation (VV10) is left to PySCF.

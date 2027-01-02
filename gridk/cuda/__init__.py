@@ -109,15 +109,15 @@ class _GradientsOnGPU:
         return de if atmlst is None else de[atmlst]
 
 
-def cosx(mf, level=1, auxbasis=None, tol=1e-9, device='cuda', gpu_memory=None):
+def cosx(mf, level=1, auxbasis=None, tol=1e-9, device='cuda', gpu_memory=None, two_grids=True):
     """mf, a restricted or unrestricted Hartree-Fock or Kohn-Sham object of PySCF, with SCF and forces on the GPU.
 
-    level, auxbasis and tol are those of gridk.cosx. gpu_memory: GiB to use at most, as far as tables can be computed
-    again instead of kept. device='cpu' runs the same code without a GPU, for tests."""
+    level, auxbasis, tol and two_grids are those of gridk.cosx; the coarse grid is for K only. gpu_memory: GiB to use at
+    most, as far as tables can be computed again instead of kept. device='cpu' runs the same code without a GPU, for tests."""
     if isinstance(mf, _OnGPU):
         raise NotImplementedError('the object is one for the GPU already; change it, or start from undo_sgx()')
     _check(mf)
-    new = _cosx(mf, level, auxbasis, tol, two_grids=False)
+    new = _cosx(mf, level, auxbasis, tol, two_grids)
     new = lib.set_class(new, (_OnGPU, type(new)))
     new.device, new.gpu_memory = device, gpu_memory
     return new

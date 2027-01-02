@@ -45,8 +45,8 @@ def count_steps(mf):
     return steps
 
 
-@pytest.mark.parametrize('xc,charge,conv_check', [('HF', 1, True), ('wB97X', 0, True), ('wB97M-V', 1, False)])
-def test_coarse_steps_do_not_change_the_energy(xc, charge, conv_check):
+@pytest.mark.parametrize('xc,charge,shift', [('HF', 1, 0), ('wB97X', 0, .3), ('wB97M-V', 1, 0)])
+def test_coarse_steps_do_not_change_the_energy(xc, charge, shift):
     mol = gto.M(atom=XYZ, basis='def2-svp', charge=charge, spin=charge, verbose=0)
 
     def make():
@@ -54,14 +54,27 @@ def test_coarse_steps_do_not_change_the_energy(xc, charge, conv_check):
         if xc != 'HF':
             mf.grids.level = mf.nlcgrids.level = 1
         return mf
-    ref = cosx(make(), two_grids=False).run(conv_tol=1e-9)
-    mf = cosx(make())
-    mf.conv_check = conv_check
+    ref, mf = cosx(make(), two_grids=False), cosx(make())
+    mf.level_shift = ref.level_shift = shift
     steps = count_steps(mf)
-    mf.run(conv_tol=1e-9)
+    ref.run(conv_tol=1e-9), mf.run(conv_tol=1e-9)
     assert ref.converged and mf.converged
-    assert abs(mf.e_tot-ref.e_tot) < 1e-8
-    assert steps.count(1) <= 4 < steps.count(0) and steps[-1] == 1
+    assert abs(mf.e_tot-ref.e_tot) < 1e-8 and abs(mf.mo_energy-ref.mo_energy).max() < 1e-4
+    assert steps.count(1) <= 4 < steps.count(-1) and steps[-1] == 1
+    # PySCF does not count its extra step for ref. A correction applied to the last Fock matrix alone costs more.
+    assert mf.cycles <= ref.cycles+3
+
+
+def test_coarse_steps_with_nearly_dependent_functions():
+    """They are the worst case for the overlap on the coarse grid, and for the correction."""
+    for atoms in 8, 14:
+        chain = '; '.join(f'H 0 {.3*(i%2)} {.45*i}' for i in range(atoms))
+        mol = gto.M(atom=chain, basis='def2-tzvpd', verbose=0)
+        ref, mf = cosx(mol.HF(), two_grids=False).run(conv_tol=1e-9), cosx(mol.HF())
+        steps = count_steps(mf)
+        mf.run(conv_tol=1e-6)
+        assert mf.converged and abs(mf.e_tot-ref.e_tot) < 1e-6
+        assert len(steps) < 20 and steps.count(1) <= 3
 
 
 def test_scf_goes_on_if_the_last_fine_step_is_not_converged(monkeypatch):

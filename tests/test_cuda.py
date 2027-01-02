@@ -132,15 +132,29 @@ def test_methods_for_the_cpu_afterwards():
     assert abs(a-b).max() < 2e-6
 
 
+def test_coarse_steps_do_not_change_the_energy(monkeypatch):
+    _, mf = pair('hf', conv=1e-9)
+    fine, fock = [], scf.Device.fock
+    monkeypatch.setattr(scf.Device, 'fock', lambda *args: fine.append(args[-1]) or fock(*args))
+    energy = mf.kernel()
+    assert mf.converged and fine[-1] and 2*sum(fine) < len(fine)
+    steps, mf.two_grids = len(fine), False
+    assert abs(energy-mf.kernel()) < 1e-8
+    assert steps <= len(fine)-steps+2
+
+
 def test_last_step_decides(monkeypatch):
-    """An SCF whose orbitals change in the step after the last test has not converged."""
+    """An SCF whose orbitals change in the step after the last test has not converged, and goes on if it may."""
     _, mf = pair('hf', basis='sto-3g', conv=1e-6)
-    lowest, steps, n = scf.Orbitals.lowest, [], []
+    lowest, steps = scf.Orbitals.lowest, []
     monkeypatch.setattr(scf.Orbitals, 'lowest', lambda o, f, k: steps.append(1) or lowest(o, f, k))
-    mf.kernel()
-    monkeypatch.setattr(scf.Orbitals, 'lowest', lambda o, f, k: n.append(1) or (lowest(o, f, k) if len(n) < len(steps) else o.all(f)[1][:, 1:k+1].contiguous()))
-    mf.kernel()
-    assert not mf.converged
+    energy, last = mf.kernel(), len(steps)
+    monkeypatch.setattr(scf.Orbitals, 'lowest', lambda o, f, k: steps.append(1) or (
+        o.all(f)[1][:, 1:k+1].contiguous() if len(steps) == last else lowest(o, f, k)))
+    for cycles, converged in (last, False), (50, True):
+        steps.clear()
+        mf.max_cycle = cycles
+        assert (abs(mf.kernel()-energy) < 1e-6) == mf.converged == converged
 
 
 def test_scanner_follows_the_geometry():
