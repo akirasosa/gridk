@@ -76,6 +76,14 @@ def test_orbitals_from_single_precision(monkeypatch):
     assert abs((c.T @ o.s @ ref).norm()**2-7) < 1e-9
 
 
+def test_rounding_errors_fade():
+    """The orbital gradient gets far below the errors of one evaluation in single precision, here 1e-6."""
+    _, mf = pair('wb97x', basis='def2-tzvpd', atom='O 0 0 0; H 0 .76 .59; H 0 -.76 .59', conv=1e-6)
+    mf.conv_tol_grad = 2e-8
+    mf.kernel()
+    assert mf.converged
+
+
 def test_nearly_dependent_functions():
     """They make rounding errors large, which in big molecules can pull an empty orbital below the occupied ones."""
     ref, mf = pair('hf', basis='def2-tzvpd', atom='; '.join(f'H 0 {.3*(i%2)} {.45*i}' for i in range(8)), conv=1e-6)
