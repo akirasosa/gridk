@@ -168,8 +168,11 @@ class Integration:
         if nc == 5:
             wv[:, 4] /= 4
         clock('functional')
-        # The matrices are linear in wv, so only its change is added: rounding errors then fade as the SCF converges.
+        # The matrices are linear in wv, so only its change is added. The rounding errors of the first sum stay, but they
+        # no longer differ from one iteration to the next, which would keep the SCF from converging.
         add = self.last is not None and self.last[0] == precise
+        if not add:
+            self.last = None  # frees the matrices before new ones are made
         ms = self.last[2] if add else [torch.zeros((n, n), dtype=F64, device=self.dev) for _ in cs]
         change = wv-self.last[1] if add else wv
         self.last, at = (precise, wv, ms), 0

@@ -76,8 +76,8 @@ def test_orbitals_from_single_precision(monkeypatch):
     assert abs((c.T @ o.s @ ref).norm()**2-7) < 1e-9
 
 
-def test_rounding_errors_fade():
-    """The orbital gradient gets far below the errors of one evaluation in single precision, here 1e-6."""
+def test_rounding_errors_do_not_stop_the_scf():
+    """If they differed from one iteration to the next, the orbital gradient would stay near 1e-6."""
     _, mf = pair('wb97x', basis='def2-tzvpd', atom='O 0 0 0; H 0 .76 .59; H 0 -.76 .59', conv=1e-6)
     mf.conv_tol_grad = 2e-8
     mf.kernel()
