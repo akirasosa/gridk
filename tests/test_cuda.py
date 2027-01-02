@@ -79,7 +79,7 @@ def test_orbitals_from_single_precision(monkeypatch):
 def test_rounding_errors_do_not_stop_the_scf():
     """If they differed from one iteration to the next, the orbital gradient would stay near 1e-6."""
     chain = '; '.join(f'H 0 {.3*(i%2)} {.45*i}' for i in range(14))  # with nearly dependent functions, which make errors large
-    for xc, atom, limit in ('wb97x', 'O 0 0 0; H 0 .76 .59; H 0 -.76 .59', 2e-8), ('pbe', chain, 5e-6):
+    for xc, atom, limit in ('wb97x', 'O 0 0 0; H 0 .76 .59; H 0 -.76 .59', 2e-8), ('pbe', chain, 5e-6), ('hf', chain, 3e-7):
         _, mf = pair(xc, basis='def2-tzvpd', atom=atom, conv=1e-6)
         mf.conv_tol_grad = limit
         mf.kernel()

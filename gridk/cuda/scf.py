@@ -28,10 +28,7 @@ from .library import Charges, ExchangePairs, load
 from .prepare import partition_on
 
 NUCLEUS = 1e15   # exponent of the s function that stands for a nucleus
-# Bounds below which pairs are in single precision, for a tolerance of 1e-6 Hartree, and those far from convergence. Nearly
-# dependent functions make the density matrix large and with it the errors of J, which can keep the SCF from converging.
-K_SPLIT, J_SPLIT, K_FAR, J_FAR = .1, 1e-4, 1., 1e-2
-K_CHANGE = .03    # the bound for leaving out pairs is smaller by this for a change of K, because what is left out adds up
+K_SPLIT, J_SPLIT = .1, 1e-2  # bounds below which pairs are in single precision, for a tolerance of 1e-6 Hartree
 K_BYTES = 1.2*2**30          # for F and G of the blocks that the K kernels work on at a time
 
 
@@ -65,6 +62,12 @@ def symmetric_action(m, mc, c, s):
     return m.add_(t).add_(t.T).sub_(sc @ ((o+o.T)/2) @ sc.T)
 
 
+def relative_size(change, whole):
+    """At most 1. The bounds for a change are smaller by this: with those for the whole, all of a small change would be in
+    single precision or left out, and the errors would add up."""
+    return min(1., float(change.norm()/whole.norm()))
+
+
 class Exchange:
     """K on a grid, as gridk.Engine.get_k, from occupied orbitals."""
 
@@ -94,15 +97,15 @@ class Exchange:
     def __call__(self, c, s, split, clock, stage=0, spin=0):
         """K for the density matrix 2 c c^T. s is the overlap if c is orthonormal, otherwise None.
         stage: 0, far from convergence; 1, close to it; 2, all products in double precision. From stage 1 on, only the
-        change since the last call is added. It is small, and so are its rounding errors and the number of pairs that
-        matter."""
+        change since the last call is added, to the same relative accuracy, so that its errors fade with it."""
         T, last = F64 if stage == 2 else F32, self.last.get(spin)
         if stage and last and last[0] == stage:
             _, old, k = last
             u, _, v = torch.linalg.svd(old.T @ (s @ c), full_matrices=False)
             old = old @ (u @ v)  # the same density matrix from orbitals that are closest to c
             d, m = c-old, (c+old)/2
-            k.add_(self.matrix(torch.cat([m, d], 1), torch.cat([d, m], 1), split, clock, T, screen=K_CHANGE)[0])
+            size = relative_size(d, c)
+            k.add_(self.matrix(torch.cat([m, d], 1), torch.cat([d, m], 1), split*size, clock, T, screen=size)[0])
         else:
             last = None
             self.last.pop(spin, None)  # frees the old K before the new one is made
@@ -409,12 +412,13 @@ class Device:
         for it in range(1, cycles+2):
             if conv < 1e-6 and g is not None and g < 1e-3 or exact:  # a tolerance below the errors of single precision, and of adding up changes of J
                 exact, j, last_d = True, 0, 0
-            near = g is not None and g < .05
             d = self.factor*sum(c @ c.T for c in cs)
-            j = j+self.coulomb(d-last_d, j_split if near or exact else max(j_split, J_FAR), clock)
+            change = d-last_d
+            j = j+self.coulomb(change, j_split*relative_size(change, d), clock)
             last_d = d
-            del d
-            energy, electrons, fs = self.fock(cs, orthonormal, j, k_split if near or exact else max(k_split, K_FAR), clock,
+            del d, change
+            near = g is not None and g < .05
+            energy, electrons, fs = self.fock(cs, orthonormal, j, k_split if near or exact else max(k_split, 1.), clock,
                                               2 if exact else int(g is not None and g < .01), 2 if exact else int(near))
             energy += enuc
             a, b, g = [], [], None
