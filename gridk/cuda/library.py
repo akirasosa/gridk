@@ -90,11 +90,12 @@ class ExchangePairs:
         self._h = lib.so.gpu_create(eng._h, self.nsh, _ptr(s[0]), _ptr(s[1]), self.nc)
         lib.check()
 
-    def __call__(self, b0, b1, F, G, wmax, split, gR=None, fsh=None):
-        """G = A F for the blocks of points b0 to b1, and the derivatives of gridk_grad_k if gR and fsh are given."""
+    def __call__(self, b0, b1, F, G, wmax, split, gR=None, fsh=None, screen=1.):
+        """G = A F for the blocks of points b0 to b1, and the derivatives of gridk_grad_k if gR and fsh are given.
+        screen: a factor for the bound below which pairs are left out."""
         e = self.eng
         out = (_ptr(gR), _ptr(fsh)) if fsh is not None else (None, None)
-        self.lib.so.gpu_run(self._h, b1-b0, _ptr(e.R[b0:b1]), _ptr(e.w[b0:b1]), F.data_ptr(), G.data_ptr(), *out, _ptr(wmax), e.thr, split)
+        self.lib.so.gpu_run(self._h, b1-b0, _ptr(e.R[b0:b1]), _ptr(e.w[b0:b1]), F.data_ptr(), G.data_ptr(), *out, _ptr(wmax), e.thr*screen, split)
         self.lib.check()
 
     def __del__(self):
