@@ -6,8 +6,8 @@ uv = "0.11"
 _.python.venv = { path = ".venv", create = true }
 
 [tasks.check]
-description = "What every change passes: builds gridk and runs the tests, those of gridk.cuda with PyTorch for the CPU"
+description = "What every change passes: builds gridk and runs the tests; those of gridk.cuda, on the CPU, on Linux alone"
 run = [
-  "uv pip install --torch-backend cpu --reinstall-package gridk '.[test,cuda]' pyscf-dispersion",
+  """uv pip install --torch-backend cpu --reinstall-package gridk '.[test]' "torch>=2.4; sys_platform == 'linux'" "pyscf-dispersion; sys_platform == 'linux'" """,
   "pytest",
 ]

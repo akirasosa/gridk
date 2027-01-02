@@ -262,15 +262,16 @@ The measurements on a GPU are `python bench/gpu.py imatinib --forces` and
 
     mise run check
 
-This builds gridk, installs PyTorch for the CPU and runs pytest, in a few
-minutes. Without [mise](https://mise.jdx.dev): `pip install '.[test]'`, then
+This builds gridk and runs pytest, in about 7 minutes on 4 cores, most of them for
+the build. Without [mise](https://mise.jdx.dev): `pip install '.[test]'`, then
 `pytest`.
 
 Integrals are compared with libcint for every operator and every instruction set
 of the machine, energies with PySCF, and forces with finite differences of the
 energy. `tests/test_exact.py` runs the generated
 statements for K in rational arithmetic against a textbook recurrence.
-`tests/test_cuda.py` needs PyTorch and runs the code for the GPU on the CPU.
+`tests/test_cuda.py` needs Linux and PyTorch, and runs the code for the GPU on the
+CPU.
 
 After a change in `tools/`, write the kernels again (`boys_tables.py` needs
 mpmath):
