@@ -3,7 +3,7 @@
 Products over grid points run in single precision. The action of K on the occupied orbitals, which is all that the energy
 and the orbital gradient see, is summed on its own with smaller errors. Products that nearly dependent functions make
 sensitive to rounding run in double precision, and so does everything at the end if the tolerance is below 1e-6 Hartree.
-Close to convergence an iteration adds only the changes of J, K and the functional's matrix.
+An iteration adds only the changes of J and of the functional's matrix, and close to convergence that of K.
 
 Every density matrix is factor*sum_s c_s c_s^T with the occupied orbitals c_s of each spin; closed shells are one spin
 with the factor 2. With device 'cpu' the same code runs without a GPU, to check values.
@@ -92,7 +92,7 @@ class Exchange:
         """K for the density matrix 2 c c^T. s is the overlap if c is orthonormal, otherwise None.
         stage: 0, far from convergence; 1, close to it; 2, all products in double precision. From stage 1 on, only the
         change since the last call is added. It is small, and so are its rounding errors and the number of pairs that
-        matter."""
+        matter. What is screened out adds up, to about 1e-7 in the orbital gradient."""
         T, last = F64 if stage == 2 else F32, self.last.get(spin)
         if stage and last and last[0] == stage:
             _, old, k = last
@@ -101,7 +101,8 @@ class Exchange:
             d, m = c-old, (c+old)/2
             k.add_(self.matrix(torch.cat([m, d], 1), torch.cat([d, m], 1), split, clock, T)[0])
         else:
-            self.last.pop(spin, None)
+            last = None
+            self.last.pop(spin, None)  # frees the old K before the new one is made
             k, kc = self.matrix(c, c, split, clock, T, action=s is not None)
             if s is not None:
                 k = symmetric_action(k, kc, c, s)
@@ -115,7 +116,9 @@ class Exchange:
         nblk, n = self.eng.nblk, len(left)
         left, right = self.proj @ left, self.c2s[0] @ right
         r = right.to(T)
-        a, a1, a2 = torch.zeros((n, self.nc), dtype=F64, device=self.dev), torch.zeros_like(left), torch.zeros_like(right)
+        a = torch.zeros((n, self.nc), dtype=F64, device=self.dev)
+        if action:
+            a1, a2 = torch.zeros_like(left), torch.zeros_like(right)
         F, G = self.buffers()
         for b0 in range(0, nblk, self.chunk):
             b1, psi = min(b0+self.chunk, nblk), []
@@ -140,7 +143,7 @@ class Exchange:
                     a2 += (g @ (f*w).to(T)).to(F64)
         k = (self.c2s[1] @ a.T).T
         k = self.proj.T @ k  # in double precision: nearly dependent functions make its errors large
-        return (k+k.T)/2, (self.proj.T @ a1+self.c2s[1] @ a2)/2
+        return (k+k.T)/2, (self.proj.T @ a1+self.c2s[1] @ a2)/2 if action else None
 
 
 class Integration:
