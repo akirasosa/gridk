@@ -166,9 +166,9 @@ _PLAIN = {'pyscf.'+m for m in ('scf.hf', 'scf.uhf', 'scf.rohf', 'dft.rks', 'dft.
 # Orbital gradient, per square root of the number of atoms, at which the first fine step is taken. An earlier one corrects
 # the coarse grids less well, and a later one takes more steps.
 _SWITCH = .02
-# The part of the orbital gradient at a fine step that the coarse grids get wrong afterwards. It was .01 for methanol, .07 for
-# ZnS and .11 for a chain of hydrogen atoms. In the last two the last step fails and a few more follow; a larger value would
-# spare them one or two, but cost a fine step in ordinary molecules.
+# The part of the orbital gradient at a fine step that the coarse grids get wrong afterwards. It was .01 for methanol, up to
+# .06 for ZnS and .11 for a chain of hydrogen atoms. Where it is larger than this, the last step can fail and a few more
+# follow; a larger value would spare them one or two, but cost a fine step in ordinary molecules.
 _MODEL_ERROR = .01
 
 
