@@ -1,9 +1,9 @@
 """SCF on one GPU in mixed precision.
 
 Products over grid points run in single precision. The action of K on the occupied orbitals, which is all that the energy
-and the orbital gradient see, is summed on its own, in double precision once the SCF is close to convergence. Products
-that nearly dependent functions make sensitive to rounding run in double precision, and so does everything at the end if
-the tolerance is below 1e-6 Hartree.
+and the orbital gradient see, is summed on its own with smaller errors. Products that nearly dependent functions make
+sensitive to rounding run in double precision, and so does everything at the end if the tolerance is below 1e-6 Hartree.
+Close to convergence an iteration adds only the changes of J, K and the functional's matrix.
 
 Every density matrix is factor*sum_s c_s c_s^T with the occupied orbitals c_s of each spin; closed shells are one spin
 with the factor 2. With device 'cpu' the same code runs without a GPU, to check values.
@@ -82,18 +82,40 @@ class Exchange:
             sg[ix[:, None], ix] += x.T @ (x*w[i][:, None])
         self.chol = torch.linalg.cholesky(sg).cpu()  # for the forces
         self.proj = (torch.cholesky_solve(s, self.chol.to(self.dev))+torch.eye(len(s), dtype=F64, device=self.dev))/2
+        self.last = {}  # for each spin: stage, orbitals and K of the last call
 
     def buffers(self):
         make_room(self.dev, self.chunk*20*BLK*self.nc)
         return [torch.empty((self.chunk, self.nc, BLK), dtype=F64, device=self.dev) for _ in range(2)]
 
-    def __call__(self, c, s, split, clock, precise=0):
+    def __call__(self, c, s, split, clock, stage=0, spin=0):
         """K for the density matrix 2 c c^T. s is the overlap if c is orthonormal, otherwise None.
-        precise: 0, all products in single precision; 1, those for the action on c in double; 2, all."""
-        T, P, nblk = F64 if precise == 2 else F32, F64 if precise else F32, self.eng.nblk
-        left, right, n = self.proj @ c, self.c2s[0] @ c, len(c)
-        r = right.to(P)
-        a, a1, a2 = torch.zeros((n, self.nc), dtype=F64, device=self.dev), torch.zeros_like(c), torch.zeros_like(right)
+        stage: 0, far from convergence; 1, close to it; 2, all products in double precision. From stage 1 on, only the
+        change since the last call is added. It is small, and so are its rounding errors and the number of pairs that
+        matter."""
+        T, last = F64 if stage == 2 else F32, self.last.get(spin)
+        if stage and last and last[0] == stage:
+            _, old, k = last
+            u, _, v = torch.linalg.svd(old.T @ (s @ c), full_matrices=False)
+            old = old @ (u @ v)  # the same density matrix from orbitals that are closest to c
+            d, m = c-old, (c+old)/2
+            k.add_(self.matrix(torch.cat([m, d], 1), torch.cat([d, m], 1), split, clock, T)[0])
+        else:
+            self.last.pop(spin, None)
+            k, kc = self.matrix(c, c, split, clock, T, action=s is not None)
+            if s is not None:
+                k = symmetric_action(k, kc, c, s)
+        if stage:
+            self.last[spin] = stage, c, k
+        clock('K products')
+        return k
+
+    def matrix(self, left, right, split, clock, T, action=False):
+        """K for the symmetric density matrix 2 left right^T, and with action its product with right, summed on its own."""
+        nblk, n = self.eng.nblk, len(left)
+        left, right = self.proj @ left, self.c2s[0] @ right
+        r = right.to(T)
+        a, a1, a2 = torch.zeros((n, self.nc), dtype=F64, device=self.dev), torch.zeros_like(left), torch.zeros_like(right)
         F, G = self.buffers()
         for b0 in range(0, nblk, self.chunk):
             b1, psi = min(b0+self.chunk, nblk), []
@@ -102,7 +124,7 @@ class Exchange:
                 b = i*self.group
                 (x, ix), = self.tables[i]
                 psi.append(x[0] @ left[ix])
-                F[b-b0:b-b0+self.group][:b1-b] = 2*(r @ psi[-1].to(P).T).reshape(self.nc, -1, BLK).transpose(0, 1)
+                F[b-b0:b-b0+self.group][:b1-b] = 2*(r @ psi[-1].to(T).T).reshape(self.nc, -1, BLK).transpose(0, 1)
             make_room(self.dev, self.chunk*6*BLK*self.nc)
             clock('K products')
             self.pairs(b0, b1, F, G, self.wmax[b0:b1], split)
@@ -111,17 +133,14 @@ class Exchange:
                 b = i*self.group
                 (x, ix), = self.tables[i]
                 x, w = x[0], self.w[b:b+self.group].reshape(-1, 1)
-                g = G[b-b0:b-b0+self.group][:b1-b].transpose(0, 1).reshape(self.nc, -1).to(P)
-                a[ix] += ((x*w).to(T).T @ g.T.to(T)).to(F64)
-                a1[ix] += x.T @ ((g.T @ r).to(F64)*w)
-                a2 += (g @ (f*w).to(P)).to(F64)
+                g = G[b-b0:b-b0+self.group][:b1-b].transpose(0, 1).reshape(self.nc, -1).to(T)
+                a[ix] += ((x*w).to(T).T @ g.T).to(F64)
+                if action:
+                    a1[ix] += x.T @ ((g.T @ r).to(F64)*w)
+                    a2 += (g @ (f*w).to(T)).to(F64)
         k = (self.c2s[1] @ a.T).T
         k = self.proj.T @ k  # in double precision: nearly dependent functions make its errors large
-        k = (k+k.T)/2
-        if s is not None:
-            k = symmetric_action(k, (self.proj.T @ a1+self.c2s[1] @ a2)/2, c, s)
-        clock('K products')
-        return k
+        return (k+k.T)/2, (self.proj.T @ a1+self.c2s[1] @ a2)/2
 
 
 class Integration:
@@ -333,7 +352,7 @@ class Device:
         self.clock('eigen')
         n = mol.nao
         # the matrices of an iteration, the work space of eigh, and the integrals of J
-        spare = (16+len(self.nocc))*8*n*n+2*self.coulomb.fit.bytes+2**29
+        spare = (16+2*len(self.nocc))*8*n*n+2*self.coulomb.fit.bytes+2**29
         if memory is not None and dev == 'cuda':
             spare += max(0, torch.cuda.mem_get_info()[1]-int(memory*2**30))
         self.basis = Basis(mol, dev)
@@ -344,14 +363,14 @@ class Device:
         self.clock('set up XC')
         self.store = 'cpu' if 8*8*n*n*len(self.nocc) > free_memory(dev)/8 else dev  # where DIIS keeps its matrices
 
-    def fock(self, cs, orthonormal, j, k_split, clock, precise):
+    def fock(self, cs, orthonormal, j, k_split, clock, precise, stage):
         """Energy without the repulsion of the nuclei, electrons on the grid, and for each spin the Fock matrix."""
         out, energy, exc, electrons = [], 0., 0., None
-        for c in cs:
+        for i, c in enumerate(cs):
             f = self.h+j
             hc = self.h @ c+(j @ c)/2
             if self.scale:
-                k = self.exchange(c, self.s if orthonormal else None, k_split, clock, precise)
+                k = self.exchange(c, self.s if orthonormal else None, k_split, clock, stage, i)
                 f -= k*(self.scale/2)
                 hc -= (k @ c)*(self.scale/4)
             energy += self.factor*float((hc*c).sum())
@@ -390,7 +409,7 @@ class Device:
             del d
             near = g is not None and g < .05
             energy, electrons, fs = self.fock(cs, orthonormal, j, k_split if near or exact else max(k_split, 1.), clock,
-                                              2 if exact else int(g is not None and g < .01))
+                                              2 if exact else int(g is not None and g < .01), 2 if exact else int(near))
             energy += enuc
             a, b, g = [], [], None
             for f, c in zip(fs, cs):
@@ -412,6 +431,8 @@ class Device:
         for part in (self.exchange, self.integration):  # the forces need other tables, and another molecule the memory
             if part:
                 part.tables.drop()
+        if self.exchange:
+            self.exchange.last = {}
         if self.integration:
             self.integration.last = None
         return energy, ready, cs, fs
