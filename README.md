@@ -260,8 +260,11 @@ The measurements on a GPU are `python bench/gpu.py imatinib --forces` and
 
 ## Tests
 
-    pip install '.[test]'
-    pytest
+    mise run check
+
+This builds gridk, installs PyTorch for the CPU and runs pytest, in a few
+minutes. Without [mise](https://mise.jdx.dev): `pip install '.[test]'`, then
+`pytest`.
 
 Integrals are compared with libcint for every operator and every instruction set
 of the machine, energies with PySCF, and forces with finite differences of the
